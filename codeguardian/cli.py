@@ -1,0 +1,101 @@
+"""Command line entry point.
+
+    codeguardian path/or/github-url [--auto-approve] [--no-install]
+    codeguardian examples/issue_demo --issue-file examples/issue_demo/ISSUE.md
+    codeguardian examples/shop --candidates 3 --docker codeguardian-sandbox
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import uuid
+from dataclasses import replace
+from pathlib import Path
+
+from langgraph.types import Command
+
+from .agent.graph import build_graph
+from .config import Settings, settings
+from .llm import LLMError, get_llm
+
+
+def print_event(node: str, update: dict) -> None:
+    for ev in (update or {}).get("log", []):
+        print(f"[{ev['t']}] {node:<15} {ev['msg']}")
+        if ev.get("diff") and node == "generate_fix":
+            print("\n".join("      " + line for line in ev["diff"].splitlines()[:40]))
+
+
+def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool = True, interactive: bool = True,
+              issue: str = "", cfg: Settings | None = None) -> dict:
+    graph = build_graph(llm, cfg or settings, auto_approve=auto_approve, install_deps=install_deps)
+    config = {"configurable": {"thread_id": uuid.uuid4().hex}, "recursion_limit": 100}
+    payload = {"source": source}
+    if issue:
+        payload["issue"] = issue
+    while True:
+        interrupted = None
+        for chunk in graph.stream(payload, config, stream_mode="updates"):
+            for node, update in chunk.items():
+                if node == "__interrupt__":
+                    interrupted = update[0].value
+                else:
+                    print_event(node, update)
+        if not interrupted:
+            break
+        state = graph.get_state(config).values
+        print("\n" + "=" * 70)
+        print(state.get("report", ""))
+        print("=" * 70)
+        if not interactive:
+            payload = Command(resume={"decision": "reject", "note": ""})
+            continue
+        ans = input("Approve this fix and open a PR? [y = approve / n = reject / r = retry with a note]: ").strip().lower()
+        if ans.startswith("y"):
+            payload = Command(resume={"decision": "approve"})
+        elif ans.startswith("r"):
+            payload = Command(resume={"decision": "retry", "note": input("Note for the agent: ")})
+        else:
+            payload = Command(resume={"decision": "reject"})
+    return graph.get_state(config).values
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description="CodeGuardian AI - autonomous Python debugging agent")
+    ap.add_argument("source", help="local project folder or GitHub URL")
+    ap.add_argument("--auto-approve", action="store_true", help="skip the human approval step")
+    ap.add_argument("--no-install", action="store_true", help="do not pip install the project's requirements")
+    ap.add_argument("--issue", default="", help="bug report text; used to write a failing test when none fails yet")
+    ap.add_argument("--issue-file", help="read the bug report from a file")
+    ap.add_argument("--candidates", type=int, help="candidate fixes per attempt (best-of-N)")
+    ap.add_argument("--docker", metavar="IMAGE", help="run project code in this Docker image (see Dockerfile.sandbox)")
+    ap.add_argument("--demo", action="store_true", help="offline scripted LLM (only for examples/shop)")
+    ap.add_argument("--fast", action="store_true", help="skip probes, mutation testing and the regression test "
+                                                        "(fewer LLM calls on the free tier)")
+    args = ap.parse_args(argv)
+    cfg = settings
+    if args.candidates:
+        cfg = replace(cfg, candidates=args.candidates)
+    if args.docker:
+        cfg = replace(cfg, docker_image=args.docker)
+    if args.fast:
+        cfg = replace(cfg, probes=False, mutation=False, repro_tests=False, candidates=1)
+    issue = Path(args.issue_file).read_text() if args.issue_file else args.issue
+    try:
+        if args.demo:
+            from .demo import make_demo_llm
+            llm = make_demo_llm()
+        else:
+            llm = get_llm(cfg)
+    except LLMError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    final = run_agent(args.source, llm, args.auto_approve, not args.no_install, issue=issue, cfg=cfg)
+    print(f"\nStatus: {final.get('status')}   Report: {final.get('report_path')}")
+    if final.get("pr"):
+        print(f"PR / patch: {final['pr']}")
+    return 0 if final.get("status") in ("fixed", "approved", "nothing_to_fix") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
