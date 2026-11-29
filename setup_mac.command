@@ -36,7 +36,9 @@ export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
 [ -f .env ] || cp .env.example .env
 grep -q "^OLLAMA_MODEL" .env || printf "\n# Local model with Ollama (free, no key)\nOLLAMA_MODEL=\n" >> .env
 if command -v ollama >/dev/null 2>&1 && grep -q "^OLLAMA_MODEL=$" .env; then
-  MODEL="$(ollama list 2>/dev/null | awk 'NR>1 {print $1}' | grep -m1 -E 'coder|qwen' )"
+  MODELS="$(ollama list 2>/dev/null | awk 'NR>1 {print $1}')"
+  MODEL="$(echo "$MODELS" | grep -m1 coder)"          # prefer a coding model
+  [ -z "$MODEL" ] && MODEL="$(echo "$MODELS" | grep -m1 -E 'qwen|llama|deepseek')"
   if [ -n "$MODEL" ]; then
     sed -i '' "s|^OLLAMA_MODEL=$|OLLAMA_MODEL=$MODEL|" .env
     echo "Found Ollama model $MODEL - set OLLAMA_MODEL in .env"
