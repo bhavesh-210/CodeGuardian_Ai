@@ -26,7 +26,7 @@ codeguardian-web = "codeguardian.web.__main__:main"
 include = ["codeguardian*"]
 
 [tool.setuptools.package-data]
-codeguardian = ["web/static/*"]
+codeguardian = ["web/static/*", "web/static/fonts/*"]
 
 [tool.ruff]
 line-length = 120

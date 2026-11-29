@@ -34,16 +34,16 @@ STATIC = Path(__file__).with_name("static")
 EXAMPLES = [
     {"id": "shop", "title": "Online shop", "path": "examples/shop", "demo": True,
      "desc": "Two bugs across three files: a discount off by one and a crash on unknown items.",
-     "expect": "Fixes all 4 failing tests and shows the proof."},
+     "expect": "Fixes all 4 failing tests and shows the proof.", "preview": "ppfpffppf"},
     {"id": "issue", "title": "Bug report only", "path": "examples/issue_demo", "issue_file": "ISSUE.md",
      "desc": "No test fails yet. You describe the bug in words.",
-     "expect": "Writes a failing test from the report first, then fixes it."},
+     "expect": "Writes a failing test from the report first, then fixes it.", "preview": "ppn"},
     {"id": "conflict", "title": "Contradicting tests", "path": "examples/conflicting_tests",
      "desc": "Two tests that can never both pass.",
-     "expect": "Refuses to fake a fix and explains why."},
+     "expect": "Refuses to fake a fix and explains why.", "preview": "pf"},
     {"id": "missing", "title": "Missing package", "path": "examples/unsolvable_missing_dep", "demo": True,
      "desc": "The code imports a package that doesn't exist.",
-     "expect": "Stops straight away without calling the model."},
+     "expect": "Stops straight away without calling the model.", "preview": "?"},
 ]
 
 

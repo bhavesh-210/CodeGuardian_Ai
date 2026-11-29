@@ -42,6 +42,10 @@ def test_full_run_review_and_downloads(tmp_path, monkeypatch):
     titles = [p["title"] for p in summary["proof"]]
     assert "Every test passes" in titles and "No cheating" in titles and "Cause confirmed" in titles
     assert "qty >= BULK_THRESHOLD" in summary["diff"]
+    # the test bench gets every test with its result before and after
+    by_name = {t["short"]: t for t in summary["tests"]}
+    assert by_name["test_bulk_discount_at_threshold"] == {**by_name["test_bulk_discount_at_threshold"], "before": "fail", "after": "pass"}
+    assert by_name["test_line_price_small"]["before"] == "pass"
     assert {e["node"] for e in events} >= {"setup", "run_tests", "localize", "select_candidate", "impact"}
     # reviewing with "retry" needs a note
     assert client.post(f"/api/runs/{run_id}/review", json={"decision": "retry"}).status_code == 400

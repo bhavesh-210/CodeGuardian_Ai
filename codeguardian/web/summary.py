@@ -97,6 +97,26 @@ def explain_stop(reason: str) -> tuple[str, str]:
     return first, reason if reason.strip() != first else ""
 
 
+def tests(state: dict) -> list[dict]:
+    """Every test with its result before and after the fix (for the test bench grid)."""
+    base, after = state.get("baseline") or {}, state.get("after") or {}
+    flaky = state.get("flaky") or {}
+    names = list(dict.fromkeys((base.get("failed") or []) + (base.get("passed") or [])))
+    for n in (after.get("passed") or []) + (after.get("failed") or []):
+        if n not in names:
+            names.append(n)  # e.g. a regression test the agent added
+    out = []
+    for n in names:
+        before = "fail" if n in (base.get("failed") or []) else "pass" if n in (base.get("passed") or []) else "new"
+        if n in flaky:
+            before = "flaky"
+        now = None
+        if after:
+            now = "pass" if n in (after.get("passed") or []) else "fail" if n in (after.get("failed") or []) else None
+        out.append({"name": n, "short": n.split("::")[-1], "before": before, "after": now})
+    return out
+
+
 def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, demo: bool, source: str) -> dict:
     status = state.get("status") or ("running" if busy else "starting")
     if error:
@@ -106,6 +126,7 @@ def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, d
     return {
         "status": status, "busy": busy, "waiting": waiting, "error": error, "demo": demo, "source": source,
         "stages": stages(state, busy, waiting, error),
+        "tests": tests(state),
         "failing_before": len(base.get("failed", [])) if base and (base.get("passed") or base.get("failed")) else None,
         "failing_after": len(after.get("failed", [])) if after else None,
         "total_tests": (len(base.get("passed", [])) + len(base.get("failed", []))) if base else None,
