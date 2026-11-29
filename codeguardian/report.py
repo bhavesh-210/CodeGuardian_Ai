@@ -197,7 +197,7 @@ def build_report(state: dict, usage: dict) -> str:
 
     failed_attempts = [a for a in state.get("attempts", []) if a.get("outcome") != "passed all checks"]
     if failed_attempts:
-        lines += ["## Failed attempts", ""]
+        lines += ["## Attempts before the final fix" if status == "fixed" else "## Attempts", ""]
         for a in failed_attempts:
             lines.append(f"**Attempt {a['number']}:** {a['outcome']}  ")
             if a.get("reflection"):

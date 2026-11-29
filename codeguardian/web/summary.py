@@ -8,7 +8,7 @@ from ..tools.patcher import diff_stats
 STAGES = [
     ("find", "Find", ["setup", "run_tests", "write_issue_test"]),
     ("diagnose", "Diagnose", ["localize", "hypothesize", "investigate"]),
-    ("fix", "Fix", ["generate_candidates", "select_candidate", "validate_patch", "apply_and_test", "reflect"]),
+    ("fix", "Fix", ["generate_candidates", "select_candidate", "validate_patch", "apply_and_test", "reflect", "checkpoint"]),
     ("prove", "Prove", ["impact", "repro_test", "test_strength"]),   # "report" runs on every path, so it isn't a stage
     ("review", "Review", ["human_review", "open_pr"]),
 ]

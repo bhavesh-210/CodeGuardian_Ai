@@ -93,8 +93,9 @@ FILE: textutils.py
     assert final["issue_test"]["status"] == "added"
     assert final["targets"] == [final["issue_test"]["path"] + "::test_issue_double_space"]
     assert final["status"] == "approved"
-    # the issue test is part of the starting point, not of the fix
-    assert all("test_issue_" not in f for f in final["candidate_files"])
+    # the patch ships the fix together with the test that reproduces the reported bug
+    assert "textutils.py" in final["candidate_files"]
+    assert final["issue_test"]["path"] in final["candidate_files"]
 
 
 def test_issue_that_cannot_be_reproduced(tmp_path):

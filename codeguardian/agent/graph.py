@@ -26,8 +26,8 @@ from ..tools import mutation as mutation_tool, origin as origin_tool, probe as p
 from ..tools.guardrails import literals_from_tests, post_test_check, pre_test_check
 from ..tools.inspector import is_test_file, python_files, select_context
 from ..tools.patcher import PatchError, apply_edits, diff_hash, diff_stats, parse_edits
-from ..tools.sandbox import (Sandbox, add_worktree, changed_files, create_sandbox, current_diff,
-                             remove_worktree, reset_to_clean)
+from ..tools.sandbox import (Sandbox, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
+                             files_since, remove_worktree, reset_to_clean)
 from ..tools.static_checks import ruff_error_count
 from ..tools.test_runner import Failure, Frame, run_tests
 from .state import AgentState
@@ -45,6 +45,13 @@ def _failures(state: AgentState) -> list[Failure]:
     return [Failure(**{**f, "frames": [Frame(**fr) for fr in f.get("frames", [])]}) for f in state.get("failures", [])]
 
 
+def _protected(state: dict) -> list[str]:
+    """Tests that must not break: originally passing + any fixed by a kept checkpoint."""
+    flaky = set(state.get("flaky", {}))
+    base = state.get("protected") or (state.get("baseline") or {}).get("passed", [])
+    return [t for t in base if t not in flaky]
+
+
 def _hint(answer: str) -> str:
     return next((ln.split(":", 1)[1].strip() for ln in answer.splitlines()
                  if ln.strip().upper().startswith("ROOT CAUSE:")), "")
@@ -53,6 +60,11 @@ def _hint(answer: str) -> str:
 def _fail(outcome: str, details: str, failing_after: int = -1, signatures=None) -> dict:
     return {"pending_outcome": outcome, "pending_details": details, "pending_failing_after": failing_after,
             "pending_signatures": signatures or [], "pending_targets_ok": False}
+
+
+def _budget(cfg, checkpoints: int) -> int:
+    # every kept partial fix earns one more attempt, up to twice the normal budget
+    return min(cfg.max_attempts + checkpoints, cfg.max_attempts * 2)
 
 
 def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = False,
@@ -65,7 +77,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                             docker_image=cfg.docker_image)
         where = f" in Docker ({cfg.docker_image})" if cfg.docker_image else ""
         return {"sandbox": sb.to_dict(), "attempts": [], "attempt_no": 0, "warnings": [], "status": "running",
-                "tried_hashes": [], "candidates": ["__reset__"],
+                "tried_hashes": [], "candidates": ["__reset__"], "checkpoints": [],
+                "start_sha": sb.git("rev-parse", "HEAD").stdout.strip(),
                 "log": [_ev("setup", f"Working copy ready on branch {sb.branch}{where}", path=str(sb.repo))]}
 
     def run_tests_node(state: AgentState) -> dict:
@@ -92,7 +105,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             reason = "All tests pass." if not res.failed else "Only flaky tests fail; nothing deterministic to fix."
             return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
                     "status": "nothing_to_fix", "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
-        return {"baseline": res.to_dict(), "flaky": flaky, "targets": targets, "failures": failures, "log": log}
+        return {"baseline": res.to_dict(), "flaky": flaky, "targets": targets, "failures": failures,
+                "protected": list(res.passed), "log": log}
 
     def write_issue_test(state: AgentState) -> dict:
         sb = _sb(state)
@@ -123,15 +137,15 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         context = select_context(sb.repo, _failures(state), suspicious)
         top = ", ".join(f"{s['file']}:{s['line']} ({s['score']})" for s in suspicious[:3]) or "none"
         log = [_ev("localize", f"Top suspicious lines: {top}", suspicious=suspicious[:5], snippets=len(context))]
-        origin = None
-        if cfg.bisect:
+        origin = state.get("origin")
+        if cfg.bisect and origin is None:
             origin = origin_tool.find_origin(sb, state["targets"][0], timeout_per_run=max(30, cfg.test_timeout * 3))
             if origin and origin.get("found"):
                 log.append(_ev("localize", f"git bisect: bug introduced in {origin['short']} \"{origin['subject']}\" "
                                            f"({origin['date']})", origin=origin))
             elif origin:
                 log.append(_ev("localize", f"git bisect: {origin['reason'][:120]}"))
-        return {"suspicious": suspicious, "context": context, "origin": origin or {}, "log": log}
+        return {"suspicious": suspicious, "context": context, "origin": origin if origin is not None else {}, "log": log}
 
     def hypothesize(state: AgentState) -> dict:
         try:
@@ -197,7 +211,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return "reflect"
         seen = [a.get("diff_hash", "") for a in state.get("attempts", [])] + state.get("tried_hashes", [])
         common = {"sandbox": state["sandbox"], "targets": state["targets"], "attempt": state.get("attempt_no", 0) + 1,
-                  "baseline_passed": [t for t in state["baseline"]["passed"] if t not in state.get("flaky", {})],
+                  "baseline_passed": _protected(state),
                   "seen": seen}
         return [Send("evaluate_candidate", {**common, "index": i, "answer": a}) for i, a in enumerate(answers)]
 
@@ -284,8 +298,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
         files = state["candidate_files"]
         r_before, r_after = ruff_error_count(sb.baseline, files), ruff_error_count(sb.repo, files)
-        flaky = set(state.get("flaky", {}))
-        v = post_test_check([t for t in state["baseline"]["passed"] if t not in flaky], state["targets"],
+        v = post_test_check(_protected(state), state["targets"],
                             res.passed, res.failed, res.collection_error, r_before, r_after)
         msg = f"{len(res.passed)} passed, {len(res.failed)} failed"
         if v.ok:
@@ -300,8 +313,47 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         out = _fail(v.reasons[0][:160], details, len(res.failed) if not res.collection_error else -1,
                     [f.signature for f in res.failures])
         out["pending_targets_ok"] = all(t in res.passed for t in state["targets"])
+        fixed_now = [t for t in state["targets"] if t in res.passed]
+        only_targets_left = all(r.startswith(tuple("0123456789")) and "target test" in r for r in v.reasons)
+        if fixed_now and only_targets_left and not res.collection_error:
+            # partial progress with nothing broken: keep it instead of throwing it away
+            left = [t for t in state["targets"] if t not in res.passed]
+            out["pending_partial"] = {"fixed": fixed_now, "left": left,
+                                      "failures": [f.to_dict() for f in res.failures if f.nodeid in left]}
+            out["log"] = [_ev("apply_and_test", f"Partial progress ({msg}): fixed {len(fixed_now)} of "
+                                                f"{len(state['targets'])} failing tests, nothing broken",
+                              passed=len(res.passed), failed=len(res.failed))]
+            return out
+        out["pending_partial"] = {}
         out["log"] = [_ev("apply_and_test", f"Checks failed ({msg}): {v.reasons[0][:120]}",
                           passed=len(res.passed), failed=len(res.failed))]
+        return out
+
+    def checkpoint(state: AgentState) -> dict:
+        """Keep a fix that turned some failing tests green without breaking anything; continue on the rest."""
+        sb = _sb(state)
+        part = state["pending_partial"]
+        n = state.get("attempt_no", 0) + 1
+        total = len(part["fixed"]) + len(part["left"])
+        sb.git("add", "-A")
+        sb.git("reset", "-q", "--", ".codeguardian")
+        sb.git("commit", "-q", "-m", f"CodeGuardian: partial fix ({len(part['fixed'])} of {total} failing tests)")
+        attempt = {"number": n, "diff": state.get("candidate_diff", ""), "diff_hash": state.get("candidate_hash", ""),
+                   "outcome": f"Partial fix kept: fixed {len(part['fixed'])} of {total} failing tests",
+                   "details": "Still failing: " + ", ".join(part["left"]), "reflection": "",
+                   "failing_after": len(part["left"]), "signatures": [], "targets_ok": False}
+        checkpoints = state.get("checkpoints", []) + [{"attempt": n, "fixed": part["fixed"]}]
+        out = {"attempts": state.get("attempts", []) + [attempt], "attempt_no": n, "checkpoints": checkpoints,
+               "targets": part["left"], "failures": part["failures"],
+               "protected": _protected(state) + part["fixed"], "pending_partial": {}, "pending_outcome": "",
+               "candidate_diff": "", "hypotheses": [],
+               "log": [_ev("checkpoint", f"Kept the partial fix ({len(part['fixed'])} tests now pass). "
+                                         f"Next: the {len(part['left'])} still failing",
+                           fixed=part["fixed"], left=part["left"])]}
+        if n >= _budget(cfg, len(checkpoints)):
+            out.update({"status": "gave_up",
+                        "stop_reason": f"Out of attempts. Kept {len(checkpoints)} partial fix(es), but "
+                                       f"{len(part['left'])} test(s) still fail: {part['left'][:5]}"})
         return out
 
     def reflect(state: AgentState) -> dict:
@@ -324,9 +376,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
 
         # adaptive budget
         stop_reason = ""
-        allowed = cfg.max_attempts
+        allowed = _budget(cfg, len(state.get("checkpoints", [])))
         if attempt["failing_after"] != -1 and attempt["failing_after"] < len(state["targets"]):
-            allowed = cfg.hard_max_attempts  # making progress: allow one extra try
+            allowed = max(allowed, cfg.hard_max_attempts)  # making progress: allow one extra try
         sigs = [tuple(sorted(a.get("signatures", []))) for a in attempts if a.get("signatures")]
         if len(sigs) >= 2 and sigs[-1] == sigs[-2] and len(attempts) >= 2 and attempts[-2].get("signatures"):
             stop_reason = "The same error appeared twice in a row; the agent is stuck."
@@ -344,7 +396,10 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     # ================================================================ proof
     def impact(state: AgentState) -> dict:
         sb = _sb(state)
-        res = impact_tool.analyze(sb, state["candidate_files"], cfg.impact_samples)
+        start = state.get("start_sha", "")
+        full_diff = diff_since(sb, start) if start else state["candidate_diff"]
+        full_files = files_since(sb, start) if start else state["candidate_files"]
+        res = impact_tool.analyze(sb, full_files, cfg.impact_samples)
         n = state.get("attempt_no", 0) + 1
         attempt = {"number": n, "diff": state["candidate_diff"], "diff_hash": state["candidate_hash"],
                    "outcome": "passed all checks", "reflection": "", "failing_after": 0, "signatures": []}
@@ -352,6 +407,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                             f"fixed {r['crashes_fixed']} crashes, added {r['new_crashes']} new"
                             for r in res if r["status"] == "ok") or "no comparable functions"
         return {"impact": res, "status": "fixed", "attempts": state.get("attempts", []) + [attempt], "attempt_no": n,
+                "candidate_diff": full_diff, "candidate_files": full_files,
                 "log": [_ev("impact", summary, impact=res)]}
 
     def repro_test(state: AgentState) -> dict:
@@ -369,8 +425,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             result = {"status": "rejected", "reason": f"LLM error: {e}"}
         out = {"repro": result}
         if result["status"] == "added":
-            diff = current_diff(sb)
-            out.update({"candidate_diff": diff, "candidate_files": changed_files(sb),
+            start = state.get("start_sha", "")
+            out.update({"candidate_diff": diff_since(sb, start) if start else current_diff(sb),
+                        "candidate_files": files_since(sb, start) if start else changed_files(sb),
                         "log": [_ev("repro_test", f"Added regression test {result['path']}: fails on the old code, "
                                                   "passes on the fix", code=result["code"])]})
         else:
@@ -434,7 +491,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         sb = _sb(state)
         title = "CodeGuardian: fix " + ", ".join(t.split("::")[-1] for t in state["targets"][:3])
         commit_sha = github_pr.commit_fix(sb, title)
-        patch = github_pr.export_patch(sb, sb.root)
+        patch = github_pr.export_patch(sb, sb.root, state.get("start_sha", ""))
         pr = {"commit": commit_sha, "patch": str(patch), "branch": sb.branch}
         if sb.source.startswith(("http", "git@")):
             pr.update(github_pr.open_pull_request(sb, title, state.get("report", ""), cfg.github_token))
@@ -461,7 +518,12 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         return "reflect" if state.get("pending_outcome") else "apply_and_test"
 
     def after_apply(state: AgentState) -> str:
-        return "reflect" if state.get("pending_outcome") else "impact"
+        if not state.get("pending_outcome"):
+            return "impact"
+        return "checkpoint" if state.get("pending_partial") else "reflect"
+
+    def after_checkpoint(state: AgentState) -> str:
+        return "report" if state.get("status") == "gave_up" else "localize"
 
     def after_reflect(state: AgentState) -> str:
         return "report" if state.get("status") == "gave_up" else "hypothesize"
@@ -482,7 +544,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                      ("localize", localize_node), ("hypothesize", hypothesize), ("investigate", investigate),
                      ("generate_candidates", generate_candidates), ("evaluate_candidate", evaluate_candidate),
                      ("select_candidate", select_candidate), ("validate_patch", validate_patch),
-                     ("apply_and_test", apply_and_test), ("reflect", reflect), ("impact", impact),
+                     ("apply_and_test", apply_and_test), ("checkpoint", checkpoint), ("reflect", reflect), ("impact", impact),
                      ("repro_test", repro_test), ("test_strength", test_strength), ("report", report),
                      ("human_review", human_review), ("open_pr", open_pr)]:
         g.add_node(name, fn)
@@ -497,7 +559,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     g.add_edge("evaluate_candidate", "select_candidate")
     g.add_conditional_edges("select_candidate", after_select, ["validate_patch", "reflect"])
     g.add_conditional_edges("validate_patch", after_validate, ["reflect", "apply_and_test"])
-    g.add_conditional_edges("apply_and_test", after_apply, ["reflect", "impact"])
+    g.add_conditional_edges("apply_and_test", after_apply, ["reflect", "checkpoint", "impact"])
+    g.add_conditional_edges("checkpoint", after_checkpoint, ["localize", "report"])
     g.add_conditional_edges("reflect", after_reflect, ["report", "hypothesize"])
     g.add_edge("impact", "repro_test")
     g.add_edge("repro_test", "test_strength")

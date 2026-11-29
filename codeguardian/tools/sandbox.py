@@ -188,6 +188,17 @@ def changed_files(sb: Sandbox, cwd: Path | None = None) -> list[str]:
     return [line.strip() for line in out.splitlines() if line.strip()]
 
 
+def diff_since(sb: Sandbox, start: str) -> str:
+    """Everything changed since `start` (kept partial fixes + current edits)."""
+    sb.git("add", "-A", "-N")
+    return sb.git("diff", start).stdout
+
+
+def files_since(sb: Sandbox, start: str) -> list[str]:
+    sb.git("add", "-A", "-N")
+    return [x.strip() for x in sb.git("diff", "--name-only", start).stdout.splitlines() if x.strip()]
+
+
 def add_worktree(sb: Sandbox, name: str, ref: str = "HEAD") -> Path:
     """A separate checkout of the repo (used to test candidate fixes in parallel)."""
     path = sb.root / "worktrees" / name

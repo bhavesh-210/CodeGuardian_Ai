@@ -20,10 +20,16 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+# Tolerant on purpose: small local models write "File:", "**FILE:**", "FILE `x.py`", put a ```python fence
+# between the file line and the block, or vary the number of < = > characters.
 BLOCK_RE = re.compile(
-    r"FILE:\s*(?P<file>[^\n`]+?)\s*\n(?:```[a-z]*\n)?<{5,9} SEARCH\n(?P<search>.*?)\n?={5,9}\n(?P<replace>.*?)\n?>{5,9} REPLACE",
-    re.DOTALL,
+    r"\*{0,2}FILE\*{0,2}:?\*{0,2}[ \t]*`?(?P<file>[^\n`*]+?)`?\*{0,2}[ \t]*\n"
+    r"(?:```[\w+-]*[ \t]*\n)?[ \t]*<{5,9}[ \t]*SEARCH[ \t]*\n(?P<search>.*?)\n?[ \t]*={5,9}[ \t]*\n"
+    r"(?P<replace>.*?)\n?[ \t]*>{5,9}[ \t]*REPLACE",
+    re.DOTALL | re.IGNORECASE,
 )
+# "  12 | code" - the line-number prefix we show in prompts, which models sometimes copy back
+LINE_PREFIX = re.compile(r"^[ \t]*\d+[ \t]?\|[ \t]?")
 
 
 @dataclass
@@ -37,11 +43,21 @@ class PatchError(Exception):
     pass
 
 
+def _strip_line_numbers(text: str) -> str:
+    lines = text.splitlines()
+    numbered = [line for line in lines if line.strip()]
+    if numbered and all(LINE_PREFIX.match(line) for line in numbered):
+        return "\n".join(LINE_PREFIX.sub("", line, count=1) if line.strip() else line for line in lines)
+    return text
+
+
 def parse_edits(text: str) -> list[Edit]:
     edits = []
     for m in BLOCK_RE.finditer(text):
         file = m.group("file").strip().strip("`").strip()
-        edits.append(Edit(file, m.group("search"), m.group("replace")))
+        if file.startswith("./"):
+            file = file[2:]
+        edits.append(Edit(file, _strip_line_numbers(m.group("search")), _strip_line_numbers(m.group("replace"))))
     return edits
 
 

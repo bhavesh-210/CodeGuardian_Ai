@@ -34,7 +34,11 @@ class AgentState(TypedDict, total=False):
     sandbox: dict[str, Any]             # serialized Sandbox
     baseline: dict[str, Any]            # TestResult at intake
     flaky: dict[str, float]             # nodeid -> pass rate
-    targets: list[str]                  # failing, non-flaky tests to fix
+    targets: list[str]                  # failing, non-flaky tests still to fix
+    protected: list[str]                # tests that must keep passing (originally passing + fixed by checkpoints)
+    start_sha: str                      # commit the run started from (diffs and the patch are measured from here)
+    checkpoints: list[dict]             # partial fixes kept along the way
+    pending_partial: dict[str, Any]     # set when an attempt fixed some (not all) failing tests and broke nothing
     failures: list[dict]                # structured failures of the targets
     suspicious: list[dict]              # Ochiai-ranked lines
     context: list[dict]                 # AST-selected code snippets

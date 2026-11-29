@@ -24,10 +24,12 @@ def commit_fix(sb: Sandbox, title: str) -> str:
     return sb.git("rev-parse", "HEAD").stdout.strip()
 
 
-def export_patch(sb: Sandbox, out_dir: Path) -> Path:
+def export_patch(sb: Sandbox, out_dir: Path, start: str = "") -> Path:
+    """All commits made by the agent (kept partial fixes + the final fix) as one patch file."""
     out_dir.mkdir(parents=True, exist_ok=True)
     patch = out_dir / f"codeguardian-{sb.run_id}.patch"
-    patch.write_text(sb.git("format-patch", "-1", "--stdout").stdout)
+    rng = f"{start}..HEAD" if start else "-1"
+    patch.write_text(sb.git("format-patch", "--stdout", rng).stdout)
     return patch
 
 

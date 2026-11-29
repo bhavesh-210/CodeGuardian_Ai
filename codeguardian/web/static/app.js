@@ -23,6 +23,7 @@ const ICONS = {
   report: '<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',
   human_review: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
   open_pr: '<circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/>',
+  checkpoint: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
 };
 const TITLES = {
   setup: "Made a safe working copy", run_tests: "Ran the tests", write_issue_test: "Turned the bug report into a test",
@@ -30,12 +31,12 @@ const TITLES = {
   generate_candidates: "Wrote candidate fixes", select_candidate: "Tested the candidates", validate_patch: "Checked the guardrails",
   apply_and_test: "Ran the full test suite", reflect: "Learned from a failed attempt", impact: "Measured what the fix changes",
   repro_test: "Wrote a regression test", test_strength: "Checked the tests can catch bugs", report: "Wrote the report",
-  human_review: "Your decision", open_pr: "Committed the fix",
+  human_review: "Your decision", open_pr: "Committed the fix", checkpoint: "Kept a partial fix",
 };
 const WORKING = { find: "Finding the failing tests", diagnose: "Working out the cause", fix: "Writing and testing fixes",
   prove: "Proving the fix", review: "Waiting for your decision" };
 const BAD = /^(Rejected|Checks failed|Attempt \d+ failed|Patch could not|No candidate|LLM error|Issue not reproduced|Regression test not kept|Collection error|Probes skipped|No hypotheses)/i;
-const GOOD = /^(All checks pass|Committed|PR opened|Reviewer decision: approve|Added regression test|Added )/i;
+const GOOD = /^(All checks pass|Committed|PR opened|Reviewer decision: approve|Added regression test|Added |Kept the partial fix|Partial progress)/i;
 const SVG = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
 const CHECK = SVG('<path d="m5 12 5 5 9-10"/>'), CROSS = SVG('<path d="M6 6l12 12M18 6 6 18"/>');
 const BANG = SVG('<path d="M12 6v8M12 18h.01"/>'), DASH = SVG('<path d="M7 12h10"/>');
@@ -325,6 +326,8 @@ function eventBody(ev) {
     ev.candidates.filter((c) => c.note).forEach((c) => parts.push(`<p class="ev-msg">Fix ${c.candidate} thrown out: ${esc(c.note)}</p>`));
   }
   if (ev.diff && ev.node === "select_candidate") parts.push("<h4>The chosen change</h4>" + diffHtml(ev.diff));
+  if (ev.fixed && ev.left) parts.push(`<h4>Now passing</h4><p>${ev.fixed.map((t) => `<code>${esc(t.split("::").pop())}</code>`).join(", ")}</p>
+    <h4>Still to fix</h4><p>${ev.left.map((t) => `<code>${esc(t.split("::").pop())}</code>`).join(", ")}</p>`);
   if (ev.reflection) parts.push(`<h4>What it learned</h4><p>${esc(ev.reflection)}</p>`);
   if (ev.flaky) parts.push(`<h4>Flaky tests, left alone</h4><p>${Object.entries(ev.flaky).map(([k, v]) => `<code>${esc(k)}</code> passed ${Math.round(v * 100)}% of runs`).join("<br>")}</p>`);
   if (ev.impact && ev.impact.length) {
