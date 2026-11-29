@@ -170,7 +170,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         hyps.sort(key=lambda h: order.get(h.get("verdict"), 1))
         summary = ", ".join(f"#{i + 1} {h.get('verdict', 'unclear')}" for i, h in enumerate(hyps))
         return {"hypotheses": hyps, "probes": results,
-                "log": [_ev("investigate", f"Ran {len(results)} probe(s): {summary}", hypotheses=hyps, probes=results)]}
+                "log": [_ev("investigate", f"Ran {len(results)} probe{'s' if len(results) != 1 else ''}: {summary}", hypotheses=hyps, probes=results)]}
 
     # ================================================================ repair (best-of-N)
     def generate_candidates(state: AgentState) -> dict:
@@ -186,7 +186,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             except LLMError as e:
                 errors.append(str(e))
         out = {"candidate_answers": answers, "candidates": ["__reset__"], "candidate_diff": "",
-               "log": [_ev("generate_candidates", f"Attempt {n}: {len(answers)} candidate fix(es) generated")]}
+               "log": [_ev("generate_candidates", f"Attempt {n}: wrote {len(answers)} candidate fix{'es' if len(answers) != 1 else ''}")]}
         if not answers:
             out.update(_fail("LLM call failed", "\n".join(errors)))
         return out
@@ -262,8 +262,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                 "root_cause_hint": _hint(best["answer"]), "pending_outcome": "", "pending_targets_ok": False,
                 "tried_hashes": [h for h in tried if h != best["hash"]],
                 "candidate_table": {"picked": best["index"] + 1, "rows": table},
-                "log": [_ev("select_candidate", f"Picked candidate {best['index'] + 1} of {len(cands)} "
-                                                f"({best['targets_passed']}/{n_targets} target tests fixed in its worktree)",
+                "log": [_ev("select_candidate", f"Picked candidate {best['index'] + 1} of {len(cands)}: it fixed "
+                                                f"{best['targets_passed']} of {n_targets} failing tests in its own copy",
                             candidates=table, diff=diff)]}
 
     def validate_patch(state: AgentState) -> dict:
@@ -348,11 +348,11 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         n = state.get("attempt_no", 0) + 1
         attempt = {"number": n, "diff": state["candidate_diff"], "diff_hash": state["candidate_hash"],
                    "outcome": "passed all checks", "reflection": "", "failing_after": 0, "signatures": []}
-        summary = "; ".join(f"{r['function']}: {r['outputs_changed']} output(s) changed, {r['crashes_fixed']} crash(es) "
-                            f"fixed, {r['new_crashes']} new crash(es)" for r in res if r["status"] == "ok") \
-            or "no comparable functions"
+        summary = "; ".join(f"{r['function']}() changed {r['outputs_changed']} of {r['previously_ok']} working outputs, "
+                            f"fixed {r['crashes_fixed']} crashes, added {r['new_crashes']} new"
+                            for r in res if r["status"] == "ok") or "no comparable functions"
         return {"impact": res, "status": "fixed", "attempts": state.get("attempts", []) + [attempt], "attempt_no": n,
-                "log": [_ev("impact", f"Impact analysis: {summary}", impact=res)]}
+                "log": [_ev("impact", summary, impact=res)]}
 
     def repro_test(state: AgentState) -> dict:
         if not cfg.repro_tests:
@@ -387,7 +387,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         if not res["total"]:
             return {"mutation": res, "log": [_ev("test_strength", "No mutants could be made from the changed lines")]}
         return {"mutation": res,
-                "log": [_ev("test_strength", f"Tests caught {res['killed']} of {res['total']} mutants of the fixed lines",
+                "log": [_ev("test_strength", f"Tests caught {res['killed']} of {res['total']} bugs planted in the fixed lines",
                             mutation=res)]}
 
     # ================================================================ hand-off
