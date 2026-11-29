@@ -67,6 +67,7 @@ with st.sidebar:
     st.write("**LLM providers**")
     st.write(("🟢" if cfg.gemini_api_key else "⚪") + f" Gemini `{cfg.gemini_model}`")
     st.write(("🟢" if cfg.groq_api_key else "⚪") + f" Groq `{cfg.groq_model}` (fallback)")
+    st.write(("🟢" if cfg.ollama_model else "⚪") + f" Ollama `{cfg.ollama_model or 'not set'}` (local)")
     start = st.button("▶ Fix this project", type="primary", width="stretch", disabled=ss.waiting)
 
 

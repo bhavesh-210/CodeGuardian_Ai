@@ -1,8 +1,10 @@
 """LLM client: free tiers only.
 
-Main provider: Google Gemini API free tier (OpenAI-compatible endpoint).
-Fallback: Groq free tier, used automatically when Gemini is rate-limited or down.
-Both speak the OpenAI chat API, so switching is only a base URL + model name.
+Providers (all speak the OpenAI chat API, so switching is only a base URL + model name):
+  * gemini - Google Gemini API free tier
+  * groq   - Groq free tier, automatic fallback when Gemini is rate-limited or down
+  * ollama - a model on your own computer (e.g. qwen2.5-coder:7b): free, private, no limits
+The order is set by CG_PROVIDERS (default "gemini,groq,ollama").
 
 `ScriptedLLM` replays fixed answers; it is used by the tests and the offline demo.
 """
@@ -69,13 +71,19 @@ class OpenAICompatLLM(BaseLLM):
         from openai import OpenAI
 
         cfg = cfg or default_settings
-        self.providers = []
+        available = {}
         if cfg.gemini_api_key:
-            self.providers.append(("gemini", OpenAI(api_key=cfg.gemini_api_key, base_url=cfg.gemini_base_url), cfg.gemini_model))
+            available["gemini"] = (OpenAI(api_key=cfg.gemini_api_key, base_url=cfg.gemini_base_url), cfg.gemini_model)
         if cfg.groq_api_key:
-            self.providers.append(("groq", OpenAI(api_key=cfg.groq_api_key, base_url=cfg.groq_base_url), cfg.groq_model))
+            available["groq"] = (OpenAI(api_key=cfg.groq_api_key, base_url=cfg.groq_base_url), cfg.groq_model)
+        if cfg.ollama_model:
+            # local models can be slow on a laptop: allow up to 10 minutes per answer
+            available["ollama"] = (OpenAI(api_key="ollama", base_url=cfg.ollama_base_url, timeout=600), cfg.ollama_model)
+        order = [p.strip().lower() for p in cfg.providers.split(",") if p.strip()]
+        self.providers = [(name, *available[name]) for name in order if name in available]
         if not self.providers:
-            raise LLMError("No LLM key found. Set GEMINI_API_KEY (free at aistudio.google.com) and/or GROQ_API_KEY in .env")
+            raise LLMError("No LLM configured. In .env set GEMINI_API_KEY (free at aistudio.google.com), "
+                           "GROQ_API_KEY, or OLLAMA_MODEL (e.g. qwen2.5-coder:7b) to use a local Ollama model.")
         self.retries = retries
 
     def complete(self, kind: str, system: str, user: str, temperature: float = 0.2) -> str:

@@ -34,6 +34,11 @@ class Settings:
     groq_api_key: str = field(default_factory=lambda: os.environ.get("GROQ_API_KEY", ""))
     groq_model: str = field(default_factory=lambda: os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
     groq_base_url: str = "https://api.groq.com/openai/v1"
+    # Ollama: a model running on your own computer (free, no key, no daily limit)
+    ollama_model: str = field(default_factory=lambda: os.environ.get("OLLAMA_MODEL", ""))
+    ollama_base_url: str = field(default_factory=lambda: os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
+    # order to try providers in; unknown or unconfigured ones are skipped
+    providers: str = field(default_factory=lambda: os.environ.get("CG_PROVIDERS", "gemini,groq,ollama"))
 
     # GitHub (only needed to open Pull Requests)
     github_token: str = field(default_factory=lambda: os.environ.get("GITHUB_TOKEN", ""))
