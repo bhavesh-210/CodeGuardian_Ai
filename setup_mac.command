@@ -54,7 +54,7 @@ echo y | python -m codeguardian.cli examples/shop --demo --no-install | grep -E 
 echo
 echo "=== Setup done ==="
 echo "Next:"
-echo "  - Dashboard:      bash \"$ROOT/start_dashboard.command\""
+echo "  - Web app:        bash \"$ROOT/start_dashboard.command\""
 echo "  - Command line:   bash \"$ROOT/run.command\" examples/shop"
 echo "  - LLM: uses the providers set in .env (Gemini key, Groq key, or OLLAMA_MODEL for a local model)"
 read -r -p "Press Enter to close..."

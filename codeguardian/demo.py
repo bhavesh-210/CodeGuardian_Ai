@@ -1,8 +1,8 @@
 """Offline demo for examples/shop: a scripted LLM that replays realistic answers.
 
 Lets you show the whole pipeline (a cheating candidate rejected, sandbox probes, best-of-N,
-regression test, mutation check) with no API key and no internet. Used by the dashboard's
-"Offline demo LLM" switch and `codeguardian examples/shop --demo`. Real runs use
+regression test, mutation check) with no API key and no internet. Used by the web app's
+"Online shop" example and `codeguardian examples/shop --demo`. Real runs use
 codeguardian.llm.get_llm().
 """
 import json

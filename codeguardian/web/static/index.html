@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CodeGuardian</title>
+  <meta name="color-scheme" content="light dark">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 2 4 7v8c0 7.5 5 13 12 15 7-2 12-7.5 12-15V7z' fill='%234B3DF2'/%3E%3Cpath d='m10.5 16 4 4 7-8' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="CodeGuardian home">
+      <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 4 7v8c0 7.5 5 13 12 15 7-2 12-7.5 12-15V7z"/><path class="tick" d="m10.5 16 4 4 7-8"/></svg>
+      <span>CodeGuardian</span>
+    </a>
+    <div class="topbar-right">
+      <button class="model-pill" id="modelPill" type="button" aria-haspopup="dialog">
+        <span class="dot" aria-hidden="true"></span><span id="modelText">Checking model…</span>
+      </button>
+      <button class="icon-btn" id="settingsBtn" type="button" aria-haspopup="dialog" aria-label="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        <span class="icon-btn-label">Settings</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================ HOME ============================ -->
+    <section id="home" class="home">
+      <div class="hero">
+        <h1>Fix failing Python tests, and see the proof.</h1>
+        <p class="lede">Point CodeGuardian at a project. It finds the bug, tries fixes in safe copies, and shows you
+          why the fix is right before anything is committed.</p>
+
+        <form class="runbox" id="runForm" novalidate>
+          <label for="source" class="field-label">Project folder or GitHub URL</label>
+          <div class="runbox-row">
+            <input id="source" name="source" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="/Users/you/projects/my-app  or  https://github.com/you/repo">
+            <button class="btn btn-primary btn-lg" type="submit" id="startBtn">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              Fix this project
+            </button>
+          </div>
+          <details class="issue" id="issueBox">
+            <summary>No failing test yet? Describe the bug instead</summary>
+            <label for="issue" class="sr-only">Bug description</label>
+            <textarea id="issue" rows="3" placeholder="Example: slugify('Hello  World') returns 'hello--world' with a double hyphen."></textarea>
+            <p class="hint">The agent first writes a test that reproduces this bug, then fixes it.</p>
+          </details>
+          <p class="form-error" id="formError" role="alert" hidden></p>
+        </form>
+      </div>
+
+      <section class="how" aria-labelledby="howTitle">
+        <h2 id="howTitle" class="section-title">What happens when you click Fix</h2>
+        <ol class="how-steps">
+          <li><span class="how-n">1</span><div><strong>Find</strong><p>Runs your tests in a copy of the project and picks out the ones that really fail.</p></div></li>
+          <li><span class="how-n">2</span><div><strong>Diagnose</strong><p>Ranks the suspicious lines and checks each guess with a small probe script.</p></div></li>
+          <li><span class="how-n">3</span><div><strong>Fix</strong><p>Writes candidate fixes, tests each one, and throws out any that edit tests or break others.</p></div></li>
+          <li><span class="how-n">4</span><div><strong>Prove</strong><p>Measures what changed, adds a regression test and checks the tests are strong.</p></div></li>
+          <li><span class="how-n">5</span><div><strong>Review</strong><p>Waits for you. Nothing is committed until you approve.</p></div></li>
+        </ol>
+      </section>
+
+      <section class="examples" aria-labelledby="exTitle">
+        <h2 id="exTitle" class="section-title">Try it on an example</h2>
+        <p class="section-sub" id="exSub">Each one shows a different part of the agent.</p>
+        <ul class="example-grid" id="examples"></ul>
+      </section>
+    </section>
+
+    <!-- ============================ RUN ============================ -->
+    <section id="run" class="run" hidden>
+      <div class="run-head">
+        <button class="link-btn" id="newRunBtn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg> New run
+        </button>
+        <div class="run-title">
+          <h1 id="runName">Project</h1>
+          <p id="runPath" class="run-path"></p>
+        </div>
+      </div>
+
+      <ol class="rail" id="rail" aria-label="Progress"></ol>
+
+      <div class="run-grid">
+        <section class="feed" aria-labelledby="feedTitle">
+          <h2 id="feedTitle" class="section-title">Activity</h2>
+          <ol class="feed-list" id="feed" aria-live="polite"></ol>
+        </section>
+
+        <aside class="verdict" id="verdict" aria-labelledby="verdictTitle">
+          <div class="verdict-card">
+            <p class="verdict-kicker" id="verdictKicker">Verdict</p>
+            <h2 id="verdictTitle" class="verdict-title">Starting…</h2>
+            <p class="verdict-sub" id="verdictSub"></p>
+
+            <div class="score" id="score" hidden>
+              <div><span class="score-n" id="scoreBefore">–</span><span class="score-l">failing before</span></div>
+              <svg class="score-arrow" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+              <div><span class="score-n" id="scoreAfter">–</span><span class="score-l">failing after</span></div>
+            </div>
+            <p class="meta" id="meta"></p>
+
+            <div id="proofWrap" hidden>
+              <h3 class="sub-title">Why you can trust this fix</h3>
+              <ol class="proof" id="proof"></ol>
+            </div>
+
+            <div id="causeWrap" hidden>
+              <h3 class="sub-title">Root cause</h3>
+              <p id="cause" class="cause"></p>
+            </div>
+
+            <div id="diffWrap" hidden>
+              <details class="diff-box" id="diffBox">
+                <summary><span>The change</span><span class="files" id="diffFiles"></span></summary>
+                <pre class="diff" id="diff"></pre>
+              </details>
+            </div>
+
+            <div class="review" id="review" hidden>
+              <h3 class="sub-title">Your decision</h3>
+              <p class="hint">Approving commits the fix on its own branch. Nothing is pushed.</p>
+              <div class="review-actions">
+                <button class="btn btn-primary" id="approveBtn" type="button">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 5 5 9-10"/></svg> Approve and commit
+                </button>
+                <button class="btn" id="rejectBtn" type="button">Reject</button>
+              </div>
+              <details class="retry">
+                <summary>Ask for a different fix</summary>
+                <label for="note" class="sr-only">What should change</label>
+                <textarea id="note" rows="2" placeholder="Example: keep the old function name"></textarea>
+                <button class="btn" id="retryBtn" type="button" disabled>Send back with this note</button>
+              </details>
+            </div>
+
+            <div class="outcome" id="done" hidden></div>
+            <div class="downloads" id="downloads" hidden>
+              <a class="btn btn-quiet" id="reportLink" download="REPORT.md">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg> Report
+              </a>
+              <a class="btn btn-quiet" id="patchLink" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg> Patch
+              </a>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+  </main>
+
+  <!-- ============================ SETTINGS ============================ -->
+  <dialog class="drawer" id="settings" aria-labelledby="settingsTitle">
+    <form method="dialog" class="drawer-inner">
+      <div class="drawer-head">
+        <h2 id="settingsTitle">Settings</h2>
+        <button class="icon-btn" value="close" aria-label="Close settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <h3 class="sub-title">Model</h3>
+      <ul class="providers" id="providers"></ul>
+      <p class="hint">Add GEMINI_API_KEY, GROQ_API_KEY or OLLAMA_MODEL to the <code>.env</code> file, then restart the app.</p>
+      <label class="switch-row"><span><strong>Offline demo</strong><small>Scripted answers for the Online shop example. No model needed.</small></span>
+        <input type="checkbox" role="switch" id="optDemo"></label>
+
+      <h3 class="sub-title">Speed</h3>
+      <label class="switch-row"><span><strong>Fast mode</strong><small>One fix at a time, no probes, no extra proof. Best for local models.</small></span>
+        <input type="checkbox" role="switch" id="optFast"></label>
+
+      <h3 class="sub-title">Repair</h3>
+      <label class="num-row" for="optAttempts"><span>Attempts before giving up</span><input type="number" id="optAttempts" min="1" max="5"></label>
+      <label class="num-row" for="optCandidates"><span>Candidate fixes per attempt</span><input type="number" id="optCandidates" min="1" max="4"></label>
+
+      <h3 class="sub-title">Checks</h3>
+      <label class="switch-row"><span><strong>Probe each suspected cause</strong></span><input type="checkbox" role="switch" id="optProbes"></label>
+      <label class="switch-row"><span><strong>Find the commit that added the bug</strong><small>Needs git history.</small></span><input type="checkbox" role="switch" id="optBisect"></label>
+      <label class="switch-row"><span><strong>Write a regression test</strong></span><input type="checkbox" role="switch" id="optRepro"></label>
+      <label class="switch-row"><span><strong>Check test strength</strong></span><input type="checkbox" role="switch" id="optMutation"></label>
+      <label class="switch-row"><span><strong>Install the project's requirements</strong></span><input type="checkbox" role="switch" id="optInstall" checked></label>
+    </form>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

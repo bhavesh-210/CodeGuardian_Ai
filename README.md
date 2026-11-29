@@ -41,7 +41,7 @@ cp .env.example .env        # add GEMINI_API_KEY (free: https://aistudio.google.
 pytest                                   # 24 tests, no API key needed (needs git installed)
 codeguardian examples/shop --demo        # offline demo, no API key needed
 codeguardian examples/shop               # real run with Gemini
-streamlit run app.py                     # dashboard
+python -m codeguardian.web               # web app at http://127.0.0.1:8501
 ```
 
 More ways to run it:
@@ -75,7 +75,7 @@ The CLI pauses before committing: `y` approves, `n` rejects, `r` sends the agent
 | Mutation check | Puts small bugs in the fixed lines; did the tests catch them? | `tools/mutation.py` |
 | Report + confidence | Root cause, evidence, diff, proof, cost, confidence with reasons | `report.py` |
 | Human approval + PR | LangGraph `interrupt`; commit, `.patch`, or GitHub PR | `agent/graph.py`, `tools/github_pr.py` |
-| Dashboard | Live timeline, every artifact, Approve / Reject / Retry | `app.py` |
+| Web app | Guided flow (pick a project, watch the 5 stages, review the proof), Approve / Reject / Retry | `web/server.py`, `web/static/` |
 | GitHub Action bot | On a failing PR, comments a suggested fix | `ci.py`, `examples/github-action/codeguardian.yml` |
 | Free LLM client | Gemini free tier, Groq fallback, token tracking | `llm.py` |
 
