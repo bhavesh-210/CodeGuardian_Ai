@@ -1,0 +1,6 @@
+# Image for CodeGuardian's optional Docker sandbox.
+#   docker build -f Dockerfile.sandbox -t codeguardian-sandbox .
+#   then set CG_DOCKER_IMAGE=codeguardian-sandbox in .env
+# Project code then runs with no network, 1 CPU and 1 GB of memory.
+FROM python:3.12-slim
+RUN pip install --no-cache-dir pytest pytest-json-report pytest-timeout pytest-cov coverage hypothesis

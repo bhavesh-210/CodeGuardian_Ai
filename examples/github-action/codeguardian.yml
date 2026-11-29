@@ -1,0 +1,40 @@
+# Copy this file to .github/workflows/codeguardian.yml in the repository you want CodeGuardian to watch.
+# Add a repository secret GEMINI_API_KEY (and optionally GROQ_API_KEY).
+# When the tests fail on a pull request, CodeGuardian comments a suggested fix on the PR.
+name: CodeGuardian
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  test-and-fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project
+        run: |
+          pip install pytest
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+      - name: Run tests
+        id: tests
+        continue-on-error: true
+        run: pytest -q
+      - name: CodeGuardian
+        if: steps.tests.outcome == 'failure'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pip install "git+https://github.com/bhavesh-210/codeguardian-ai"
+          python -m codeguardian.ci .
+      - name: Keep the build red while tests fail
+        if: steps.tests.outcome == 'failure'
+        run: exit 1
