@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codeguardian-ai"
+version = "1.0.0"
+description = "Autonomous Python debugging agent: localize, hypothesize, fix, verify, explain."
+readme = "README.md"
+requires-python = ">=3.10"
+authors = [{ name = "Loop De Loop: Prateek Gupta, Bhavesh Sharma" }]
+dependencies = [
+    "langgraph>=1.0", "openai>=1.40", "pytest>=8.0", "pytest-json-report>=1.5", "pytest-timeout>=2.3",
+    "pytest-cov>=5.0", "coverage>=7.4", "hypothesis>=6.100", "ruff>=0.5", "PyGithub>=2.3", "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+ui = ["streamlit>=1.40", "pandas>=2.0", "matplotlib>=3.8"]
+
+[project.scripts]
+codeguardian = "codeguardian.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["codeguardian*"]
+
+[tool.ruff]
+line-length = 120

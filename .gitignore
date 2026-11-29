@@ -1,0 +1,16 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.codeguardian/
+.codeguardian_runs/
+codeguardian.patch
+*.egg-info/
+build/
+eval/results/
+eval/cases/quixbugs/
+QuixBugs/
+.venv/
