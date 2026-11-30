@@ -132,7 +132,7 @@ def test_bisect_finds_bug_origin(tmp_path):
     cfg = Settings(workspace_root=str(tmp_path / "runs"), flaky_reruns=0, candidates=1, probes=False,
                    repro_tests=False, mutation=False, bisect=True, impact_samples=30)
     final = _invoke(proj, ScriptedLLM({"hypothesize": ["[]"], "fix": [fix], "explain": ["x"]}), cfg)
-    assert final["origin"]["found"] is True
+    assert final["origin"]["found"] is True, final["origin"]
     assert final["origin"]["subject"] == "optimise add"
     assert "Where the bug came from" in Path(final["report_path"]).read_text()
     assert final["status"] == "approved"
