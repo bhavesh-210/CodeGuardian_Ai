@@ -42,7 +42,9 @@ def localize(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8
         if f.exists():
             f.unlink()
 
-    env = {"COVERAGE_FILE": str(data_file)}
+    # ctrace: the sys.monitoring core (default on Python 3.14+) records only the first
+    # test context per line, which would break per-test Ochiai scoring.
+    env = {"COVERAGE_FILE": str(data_file), "COVERAGE_CORE": "ctrace"}
     sb.exec(["-m", "pytest", "-q", "-p", "no:cacheprovider", *isolation_args(sb.repo), f"--timeout={timeout_per_test}",
              "--cov=.", "--cov-context=test", "--cov-report="], cwd=sb.repo, timeout=suite_timeout, env=env)
     if not data_file.exists():
