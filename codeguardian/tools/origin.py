@@ -53,9 +53,12 @@ def find_origin(sb: Sandbox, nodeid: str, timeout_per_run: int = 60, total_timeo
         run(["git", "bisect", "start", newest, oldest], cwd=wt)
         res = run(["git", "bisect", "run", *check], cwd=wt, timeout=total_timeout)
         out = res.output
-        if "is the first bad commit" not in out:
+        # Don't parse the message: newer git words it "first 'bad' commit". When bisect run
+        # succeeds, refs/bisect/bad points at the first bad commit on every git version.
+        bad = run(["git", "rev-parse", "--verify", "-q", "refs/bisect/bad"], cwd=wt).stdout.strip()
+        if res.returncode != 0 or "first" not in out or not bad:
             return {"found": False, "reason": "git bisect could not isolate one commit: " + out[-300:]}
-        sha = out.split(" is the first bad commit")[0].split()[-1]
+        sha = bad
         info = run(["git", "show", "-s", "--format=%h%x09%s%x09%an%x09%ad", "--date=short", sha], cwd=wt).stdout.strip()
         short, subject, author, date = (info.split("\t") + ["", "", "", ""])[:4]
         diff = run(["git", "show", "--format=", "--unified=2", sha, "--", "*.py"], cwd=wt).stdout
