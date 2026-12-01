@@ -27,9 +27,10 @@ def print_event(node: str, update: dict) -> None:
 
 
 def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool = True, interactive: bool = True,
-              issue: str = "", cfg: Settings | None = None, *, test_only: bool = False) -> dict:
+              issue: str = "", cfg: Settings | None = None, *, test_only: bool = False,
+              scan_only: bool = False) -> dict:
     graph = build_graph(llm, cfg or settings, auto_approve=auto_approve, install_deps=install_deps,
-                        test_only=test_only)
+                        test_only=test_only, scan_only=scan_only)
     config = {"configurable": {"thread_id": uuid.uuid4().hex}, "recursion_limit": 100}
     payload = {"source": source}
     if issue:
@@ -45,6 +46,9 @@ def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool =
         if not interrupted:
             break
         state = graph.get_state(config).values
+        if interrupted.get("kind") == "bugs":
+            payload = Command(resume=_ask_bugs(interrupted["bugs"], interactive))
+            continue
         print("\n" + "=" * 70)
         print(state.get("report", ""))
         print("=" * 70)
@@ -131,7 +135,9 @@ def main(argv=None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     final = run_agent(args.source, llm, args.auto_approve, not args.no_install, issue=issue, cfg=cfg,
-                      test_only=args.test_only)
+                      test_only=args.test_only, scan_only=args.scan)
+    if args.scan and final.get("bugs"):
+        print_bugs(final["bugs"])
     status = final.get("status")
     print(f"\nStatus: {status}   Report: {final.get('report_path')}")
     if final.get("stop_reason") and (status == "error" or (args.test_only and status in ("gave_up", "no_tests"))):
@@ -145,7 +151,7 @@ def main(argv=None) -> int:
             return 5
         exit_code = (final.get("baseline") or {}).get("exit_code")
         return exit_code if exit_code in (1, 2, 3, 4, 5) else 1
-    return 0 if status in ("fixed", "approved", "nothing_to_fix") else 1
+    return 0 if status in ("fixed", "approved", "nothing_to_fix", "diagnosed") else 1
 
 
 if __name__ == "__main__":

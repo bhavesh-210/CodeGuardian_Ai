@@ -113,7 +113,7 @@ def build_report(state: dict, usage: dict) -> str:
     after = state.get("after", {}) or {}
     title = {"fixed": "Bug fixed", "gave_up": "Could not fix the bug", "nothing_to_fix": "Nothing to fix",
              "no_tests": "No passing or failing tests", "tests_passed": "Tests passed", "tests_failed": "Tests failed",
-             "error": "Run failed"}.get(status, status)
+             "error": "Run failed", "diagnosed": "Bugs found (no code changed)"}.get(status, status)
     lines = [f"# CodeGuardian report: {title}", ""]
     lines.append(f"**Project:** `{state.get('source', '')}`  ")
     if state.get("sandbox"):
@@ -123,8 +123,14 @@ def build_report(state: dict, usage: dict) -> str:
         lines.append(f"**Confidence:** {state.get('confidence', '-')}  ")
     lines.append("")
 
-    if status in ("gave_up", "nothing_to_fix", "no_tests", "error"):
+    if status in ("gave_up", "nothing_to_fix", "no_tests", "error", "diagnosed"):
         lines += ["## Why it stopped", "", state.get("stop_reason", ""), ""]
+
+    if state.get("bugs"):
+        from .tools.bugs import to_markdown
+        lines += ["## " + to_markdown(state["bugs"]).lstrip("# ").replace("\n## ", "\n### "), ""]
+        if state.get("deferred"):
+            lines += ["Left for later (you chose not to fix these): " + ", ".join(f"`{t}`" for t in state["deferred"]), ""]
 
     if state.get("explanation"):
         lines += ["## Root cause", "", state["explanation"], ""]

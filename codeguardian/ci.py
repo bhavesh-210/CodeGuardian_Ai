@@ -58,7 +58,8 @@ def post_comment(text: str) -> str:
 
 def main(argv=None) -> int:
     project = (argv or sys.argv[1:] or ["."])[0]
-    cfg = replace(settings, workspace_root=os.environ.get("CG_WORKSPACE", "/tmp/codeguardian_runs"))
+    # no one is there to pick bugs in CI: fix all of them, the PR comment shows the bug list
+    cfg = replace(settings, workspace_root=os.environ.get("CG_WORKSPACE", "/tmp/codeguardian_runs"), scan_first=False)
     try:
         llm = get_llm(cfg)
     except LLMError as e:

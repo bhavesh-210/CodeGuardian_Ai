@@ -45,7 +45,15 @@ def test_full_run_review_and_downloads(tmp_path, monkeypatch):
         workspace_root=str(tmp_path), flaky_reruns=0, impact_samples=40, max_mutants=4))
     run_id = client.post("/api/runs", json={"source": SHOP, "demo": True,
                                             "settings": {"install_deps": False}}).json()["id"]
+    # scan first: the run stops at the bug list before touching any code
     summary, events = _wait(run_id, lambda s: s["waiting"])
+    assert summary["waiting_for"] == "bugs" and not summary["diff"]
+    assert [(b["file"], b["line"]) for b in summary["bugs"]] == [("shop/pricing.py", 9), ("shop/inventory.py", 8)]
+    assert [s["state"] for s in summary["stages"]][:3] == ["done", "active", "todo"]
+    assert client.post(f"/api/runs/{run_id}/review", json={"decision": "fix"}).status_code == 400  # none picked
+    assert client.post(f"/api/runs/{run_id}/review", json={"decision": "fix", "bugs": [1, 2]}).json() == {"ok": True}
+    summary, more = _wait(run_id, lambda s: s["waiting"] and s["waiting_for"] == "review")
+    events += more
     assert summary["status"] == "fixed" and summary["failing_before"] == 4 and summary["failing_after"] == 0
     assert [s["state"] for s in summary["stages"]] == ["done", "done", "done", "done", "active"]
     titles = [p["title"] for p in summary["proof"]]

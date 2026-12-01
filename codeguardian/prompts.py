@@ -58,6 +58,36 @@ List the 2 or 3 most likely root causes, most likely first. For each give:
 Return a JSON list of objects with keys cause, evidence, location."""
 
 
+def diagnose(failures, suspicious, context, hypotheses, origin: dict | None = None) -> str:
+    def _h(i, h):
+        line = f"{i + 1}. {h.get('cause')} (at {h.get('location')})"
+        if h.get("verdict"):
+            line += f" - probe verdict: {h['verdict']}"
+        return line
+    hyp = "\n".join(_h(i, h) for i, h in enumerate(hypotheses)) or "(none)"
+    return f"""Failing tests:
+{_failures_block(failures, limit=10)}
+
+Most suspicious lines (Ochiai fault localization):
+{_suspicious_block(suspicious)}
+
+Root-cause hypotheses:
+{hyp}
+{_origin_block(origin)}
+Relevant code (line numbers on the left are NOT part of the file):
+{_context_block(context)}
+
+Do NOT fix anything yet. Report the distinct bugs in the SOURCE code that make these tests fail.
+Several tests can fail because of one bug; one bug per root cause.
+For each bug give:
+- "title": a short name, e.g. "Off-by-one in bulk_discount threshold"
+- "file": path of the source file (never a test file), as shown above
+- "line": the line number of the faulty code
+- "cause": one or two sentences: what is wrong and why it makes the tests fail
+- "tests": the failing test ids this bug explains
+Return a JSON list of objects with keys title, file, line, cause, tests."""
+
+
 def fix(failures, suspicious, context, hypotheses, attempts, reviewer_note: str = "", origin: dict | None = None) -> str:
     def _h(i, h):
         line = f"{i + 1}. {h.get('cause')} (at {h.get('location')}) - {h.get('evidence')}"

@@ -20,6 +20,7 @@ from .. import prompts
 from ..config import Settings, settings as default_settings
 from ..llm import BaseLLM, LLMError
 from ..report import build_report, score_confidence
+from ..tools import bugs as bugs_tool
 from ..tools import flaky as flaky_tool
 from ..tools import github_pr, impact as impact_tool, localize as localize_tool
 from ..tools import mutation as mutation_tool, origin as origin_tool, probe as probe_tool, repro as repro_tool
@@ -188,7 +189,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                                            f"({origin['date']})", origin=origin))
             elif origin:
                 log.append(_ev("localize", f"git bisect: {origin['reason'][:120]}"))
-        return {"suspicious": suspicious, "context": context, "origin": origin if origin is not None else {}, "log": log}
+        return {"suspicious": suspicious, "per_test": found["per_test"], "context": context,
+                "origin": origin if origin is not None else {}, "log": log}
 
     def hypothesize(state: AgentState) -> dict:
         try:
@@ -228,6 +230,51 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         summary = ", ".join(f"#{i + 1} {h.get('verdict', 'unclear')}" for i, h in enumerate(hyps))
         return {"hypotheses": hyps, "probes": results,
                 "log": [_ev("investigate", f"Ran {len(results)} probe{'s' if len(results) != 1 else ''}: {summary}", hypotheses=hyps, probes=results)]}
+
+    # ================================================================ scan: report bugs before changing code
+    def diagnose(state: AgentState) -> dict:
+        sb = _sb(state)
+        try:
+            proposed = llm.complete_json("diagnose", prompts.SYSTEM, prompts.diagnose(
+                state["failures"], state["suspicious"], state["context"], state.get("hypotheses", []),
+                state.get("origin")))
+        except LLMError:
+            proposed = []
+        bugs = bugs_tool.build_bug_list(sb.repo, proposed, state["failures"], state["suspicious"],
+                                        state.get("hypotheses", []), state.get("origin"), state.get("per_test", {}))
+        path = sb.root / "BUGS.md"
+        path.write_text(bugs_tool.to_markdown(bugs))
+        where = "; ".join(f"{b['file']}:{b['line']}" if b["file"] else "one not located" for b in bugs[:4])
+        return {"bugs": bugs, "bugs_path": str(path), "scan_done": True,
+                "log": [_ev("diagnose", f"Found {len(bugs)} bug{'s' if len(bugs) != 1 else ''}: {where}",
+                            bugs=bugs)]}
+
+    def choose_bugs(state: AgentState) -> dict:
+        bugs = state.get("bugs", [])
+        if scan_only or not bugs:
+            why = ("Scan only: no code was changed." if bugs else
+                   "No bug could be traced to a source line, so nothing was changed.")
+            return {"status": "diagnosed", "stop_reason": why, "log": [_ev("choose_bugs", why)]}
+        if auto_approve or not cfg.scan_first:
+            decision = {"decision": "fix", "bugs": [b["id"] for b in bugs]}
+        else:
+            decision = interrupt({"kind": "bugs", "question": f"Found {len(bugs)} bug(s). Which should I fix?",
+                                  "bugs": bugs, "bugs_path": state.get("bugs_path", "")})
+            if isinstance(decision, str):
+                decision = {"decision": decision}
+        if decision.get("decision") != "fix":
+            why = "Stopped after the scan. No code was changed."
+            return {"status": "diagnosed", "stop_reason": why, "log": [_ev("choose_bugs", why)]}
+        ids = set(decision.get("bugs") or [b["id"] for b in bugs])
+        chosen = [b for b in bugs if b["id"] in ids] or bugs
+        tests = {t for b in chosen for t in b["tests"]}
+        targets = [t for t in state["targets"] if t in tests]
+        deferred = [t for t in state["targets"] if t not in tests]
+        names = ", ".join(f"#{b['id']}" for b in chosen)
+        return {"targets": targets, "deferred": deferred,
+                "failures": [f for f in state["failures"] if f["nodeid"] in tests],
+                "log": [_ev("choose_bugs", f"Fixing bug {names} ({len(targets)} failing test"
+                                           f"{'s' if len(targets) != 1 else ''})", chosen=sorted(ids))]}
 
     # ================================================================ repair (best-of-N)
     def generate_candidates(state: AgentState) -> dict:
@@ -578,6 +625,12 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     def after_issue(state: AgentState) -> str:
         return "run_tests" if (state.get("issue_test") or {}).get("status") == "added" else "report"
 
+    def after_investigate(state: AgentState) -> str:
+        return "generate_candidates" if state.get("scan_done") else "diagnose"
+
+    def after_choose(state: AgentState) -> str:
+        return "generate_candidates" if state.get("status") == "running" else "report"
+
     def after_select(state: AgentState) -> str:
         return "validate_patch" if state.get("candidate_diff") else "reflect"
 
@@ -609,6 +662,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     g = StateGraph(AgentState)
     for name, fn in [("setup", setup), ("run_tests", run_tests_node), ("write_issue_test", write_issue_test),
                      ("localize", localize_node), ("hypothesize", hypothesize), ("investigate", investigate),
+                     ("diagnose", diagnose), ("choose_bugs", choose_bugs),
                      ("generate_candidates", generate_candidates), ("evaluate_candidate", evaluate_candidate),
                      ("select_candidate", select_candidate), ("validate_patch", validate_patch),
                      ("apply_and_test", apply_and_test), ("checkpoint", checkpoint), ("reflect", reflect), ("impact", impact),
@@ -622,7 +676,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     g.add_conditional_edges("write_issue_test", after_issue, ["run_tests", "report"])
     g.add_edge("localize", "hypothesize")
     g.add_edge("hypothesize", "investigate")
-    g.add_edge("investigate", "generate_candidates")
+    g.add_conditional_edges("investigate", after_investigate, ["diagnose", "generate_candidates"])
+    g.add_edge("diagnose", "choose_bugs")
+    g.add_conditional_edges("choose_bugs", after_choose, ["generate_candidates", "report"])
     g.add_conditional_edges("generate_candidates", fan_out, ["evaluate_candidate", "reflect"])
     g.add_edge("evaluate_candidate", "select_candidate")
     g.add_conditional_edges("select_candidate", after_select, ["validate_patch", "reflect"])

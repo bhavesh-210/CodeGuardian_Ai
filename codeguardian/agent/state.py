@@ -6,7 +6,7 @@ import operator
 from typing import Annotated, Any, Literal, TypedDict
 
 Status = Literal["running", "fixed", "gave_up", "nothing_to_fix", "no_tests", "tests_passed", "tests_failed",
-                 "approved", "rejected", "error"]
+                 "approved", "rejected", "error", "diagnosed"]
 
 
 class Attempt(TypedDict, total=False):
@@ -36,12 +36,17 @@ class AgentState(TypedDict, total=False):
     baseline: dict[str, Any]            # TestResult at intake
     flaky: dict[str, float]             # nodeid -> pass rate
     targets: list[str]                  # failing, non-flaky tests still to fix
+    bugs: list[dict]                    # the scan's bug list: file, line, cause, failing tests, evidence
+    bugs_path: str                      # BUGS.md written by the scan
+    scan_done: bool                     # the bug list was shown (the repair loop skips the scan)
+    deferred: list[str]                 # failing tests of bugs the user chose not to fix
     protected: list[str]                # tests that must keep passing (originally passing + fixed by checkpoints)
     start_sha: str                      # commit the run started from (diffs and the patch are measured from here)
     checkpoints: list[dict]             # partial fixes kept along the way
     pending_partial: dict[str, Any]     # set when an attempt fixed some (not all) failing tests and broke nothing
     failures: list[dict]                # structured failures of the targets
     suspicious: list[dict]              # Ochiai-ranked lines
+    per_test: dict[str, dict]           # each failing test's own most suspicious line
     context: list[dict]                 # AST-selected code snippets
     hypotheses: list[dict]              # ranked root-cause theories (+ probe verdicts)
     probes: list[dict]                  # probe scripts and their output

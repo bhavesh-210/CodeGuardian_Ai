@@ -8,7 +8,7 @@ from ..tools.test_runner import TestResult
 # The five stages people see, and which agent steps belong to each
 STAGES = [
     ("find", "Find", ["setup", "run_tests", "write_issue_test"]),
-    ("diagnose", "Diagnose", ["localize", "hypothesize", "investigate"]),
+    ("diagnose", "Diagnose", ["localize", "hypothesize", "investigate", "diagnose", "choose_bugs"]),
     ("fix", "Fix", ["generate_candidates", "select_candidate", "validate_patch", "apply_and_test", "reflect", "checkpoint"]),
     ("prove", "Prove", ["impact", "repro_test", "test_strength"]),   # "report" runs on every path, so it isn't a stage
     ("review", "Review", ["human_review", "open_pr"]),
@@ -67,14 +67,14 @@ def proof(state: dict) -> list[dict]:
     return items
 
 
-def stages(state: dict, busy: bool, waiting: bool, error: str = "") -> list[dict]:
+def stages(state: dict, busy: bool, waiting: bool, error: str = "", waiting_for: str = "review") -> list[dict]:
     """todo / active / done / failed for each stage. The current stage is the last one with activity."""
     seen = {e["node"] for e in state.get("log", [])}
     touched = [bool(seen & set(nodes)) for _, _, nodes in STAGES]
     current = max((i for i, t in enumerate(touched) if t), default=0)
     status = state.get("status")
     if waiting:
-        current = len(STAGES) - 1
+        current = 1 if waiting_for == "bugs" else len(STAGES) - 1
     out = []
     for i, (key, label, _) in enumerate(STAGES):
         if status == "approved" or i < current:
@@ -124,17 +124,19 @@ def tests(state: dict) -> list[dict]:
 
 
 def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, demo: bool, source: str,
-              *, test_only: bool = False) -> dict:
+              *, test_only: bool = False, waiting_for: str = "") -> dict:
     status = state.get("status") or ("running" if busy else "starting")
     if error:
         status = "error"
     base, after = state.get("baseline") or {}, state.get("after") or {}
     show_fix = status in ("fixed", "approved", "rejected")
-    progress = stages(state, busy, waiting, error)
+    progress = stages(state, busy, waiting, error, waiting_for or "review")
     if test_only:
         progress = [{**progress[0], "label": "Test"}]
     return {
         "status": status, "busy": busy, "waiting": waiting, "error": error, "demo": demo, "source": source,
+        "waiting_for": waiting_for if waiting else "",
+        "bugs": state.get("bugs", []), "deferred": state.get("deferred", []),
         "test_only": test_only, "stages": progress,
         "tests": tests(state),
         "failing_before": len(base.get("failed", [])) if base and (base.get("passed") or base.get("failed")) else None,

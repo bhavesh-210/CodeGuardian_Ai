@@ -32,6 +32,7 @@ const TITLES = {
   apply_and_test: "Ran the full test suite", reflect: "Learned from a failed attempt", impact: "Measured what the fix changes",
   repro_test: "Wrote a regression test", test_strength: "Checked the tests can catch bugs", report: "Wrote the report",
   human_review: "Your decision", open_pr: "Committed the fix", checkpoint: "Kept a partial fix",
+  diagnose: "Pinned down the bugs", choose_bugs: "Your choice of bugs",
 };
 const WORKING = { find: "Finding the failing tests", diagnose: "Working out the cause", fix: "Writing and testing fixes",
   prove: "Proving the fix", review: "Waiting for your decision" };
@@ -226,7 +227,7 @@ async function poll() {
     render(data.summary);
     const s = data.summary;
     const finished = !s.busy && !s.waiting &&
-      ["approved", "rejected", "gave_up", "nothing_to_fix", "no_tests", "tests_passed", "tests_failed", "error"].includes(s.status);
+      ["approved", "rejected", "gave_up", "nothing_to_fix", "no_tests", "tests_passed", "tests_failed", "error", "diagnosed"].includes(s.status);
     if (!finished) current.timer = setTimeout(poll, s.waiting ? 1500 : 650);
   } catch { current.timer = setTimeout(poll, 2000); }
 }
@@ -385,7 +386,15 @@ function render(s) {
   const active = s.stages.find((x) => x.state === "active");
   let kicker = "Inspection", title = "", sub = "", tone = "";
   if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error || s.stop_reason; }
+  else if (s.waiting && s.waiting_for === "bugs") {
+    kicker = "Scan complete"; title = `Found ${s.bugs.length} bug${s.bugs.length === 1 ? "" : "s"}`;
+    sub = "No code has been changed yet. Pick the bugs to fix, or stop here.";
+  }
   else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Look over the verification results and the patch."; }
+  else if (s.status === "diagnosed") {
+    kicker = "Scan complete"; title = s.bugs.length ? `Found ${s.bugs.length} bug${s.bugs.length === 1 ? "" : "s"}` : "No bug located";
+    sub = s.stop_reason;
+  }
   else if (s.busy || ["running", "starting"].includes(s.status)) {
     kicker = '<span class="spinner" aria-hidden="true"></span> Inspecting';
     title = active ? WORKING[active.key] : "Starting";
@@ -447,7 +456,8 @@ function render(s) {
     $("diffFiles").textContent = s.files.join(", ");
   }
 
-  $("review").hidden = !s.waiting;
+  renderBugs(s);
+  $("review").hidden = !s.waiting || s.waiting_for === "bugs";
   const done = $("done");
   done.hidden = true; done.className = "outcome";
   if (s.status === "approved" && s.pr && (s.pr.commit || s.pr.url)) {
@@ -462,6 +472,47 @@ function render(s) {
   $("reportLink").href = `/api/runs/${run.id}/report`;
   $("patchLink").hidden = !(s.pr && s.pr.patch);
   $("patchLink").href = `/api/runs/${run.id}/patch`;
+}
+
+/* ================= bugs (scan first, fix on approval) ================= */
+function renderBugs(s) {
+  const choosing = s.waiting && s.waiting_for === "bugs";
+  $("bugsWrap").hidden = !s.bugs.length;
+  $("bugActions").hidden = !choosing;
+  $("bugsTitle").textContent = choosing ? "Pick the bugs to fix" : "Bugs found";
+  const key = JSON.stringify([choosing, s.bugs.map((b) => b.id), s.deferred]);
+  if ($("bugs").dataset.key === key) return;
+  $("bugs").dataset.key = key;
+  const deferred = new Set(s.deferred || []);
+  $("bugs").innerHTML = s.bugs.map((b) => {
+    const skipped = !choosing && b.tests.every((t) => deferred.has(t));
+    const where = b.file ? `${b.file}:${b.line}${b.function ? ` in ${b.function}()` : ""}` : "Not located yet";
+    const tests = b.tests.map((t) => readable(t.split("::").pop())).slice(0, 3).join(", ") + (b.tests.length > 3 ? "…" : "");
+    return `<li class="bug${choosing ? "" : " readonly"}${skipped ? " deferred" : ""}"><label>
+      <input type="checkbox" value="${b.id}" checked>
+      <div><strong>${esc(b.title)}<span class="bug-conf ${b.confidence}">${b.confidence}</span></strong>
+        <span class="bug-where">${esc(where)}</span>
+        ${b.code ? `<code class="bug-line">${esc(b.code)}</code>` : ""}
+        ${b.cause ? `<p class="bug-cause">${esc(b.cause)}</p>` : ""}
+        <p class="bug-tests">${b.tests.length} failing test${b.tests.length === 1 ? "" : "s"}: ${esc(tests)}${skipped ? " (not fixed)" : ""}</p>
+      </div></label></li>`;
+  }).join("");
+  $("bugs").querySelectorAll("input").forEach((i) => i.addEventListener("change", () => {
+    $("fixBugsBtn").disabled = !$("bugs").querySelector("input:checked");
+  }));
+  $("fixBugsBtn").disabled = false;
+}
+
+async function chooseBugs(decision) {
+  const bugs = [...$("bugs").querySelectorAll("input:checked")].map((i) => Number(i.value));
+  ["fixBugsBtn", "stopBtn"].forEach((id) => { $(id).disabled = true; });
+  try {
+    const res = await fetch(`/api/runs/${run.id}/review`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ decision, bugs }) });
+    if (res.ok) { $("bugActions").hidden = true; clearTimeout(run.timer); poll(); }
+  } finally {
+    $("fixBugsBtn").disabled = false; $("stopBtn").disabled = false;
+  }
 }
 
 /* ================= review ================= */
@@ -486,6 +537,8 @@ $("modelPill").addEventListener("click", () => $("settings").showModal());
 $("settings").addEventListener("click", (e) => { if (e.target === $("settings")) $("settings").close(); });
 $("settings").addEventListener("change", saveSettings);
 $("approveBtn").addEventListener("click", () => decide("approve"));
+$("fixBugsBtn").addEventListener("click", () => chooseBugs("fix"));
+$("stopBtn").addEventListener("click", () => chooseBugs("stop"));
 $("rejectBtn").addEventListener("click", () => decide("reject"));
 $("retryBtn").addEventListener("click", () => decide("retry"));
 $("note").addEventListener("input", () => { $("retryBtn").disabled = !$("note").value.trim(); });

@@ -69,6 +69,7 @@ class StartRun(BaseModel):
 class Review(BaseModel):
     decision: str
     note: str = ""
+    bugs: list[int] = []
 
 
 class Run:
@@ -84,12 +85,13 @@ class Run:
         self.events: list[dict] = []
         self.snapshot: dict = {}
         self.waiting = False
+        self.waiting_for = ""        # "bugs" (choose what to fix) or "review" (approve the fix)
         self.busy = True
         self.error = ""
         self.lock = threading.Lock()
 
     def _drive(self, payload) -> None:
-        interrupted = False
+        interrupted, kind = False, ""
         try:
             for mode, chunk in self.graph.stream(payload, self.config, stream_mode=["values", "updates"]):
                 with self.lock:
@@ -99,6 +101,8 @@ class Run:
                     for node, update in chunk.items():
                         if node == "__interrupt__":
                             interrupted = True
+                            value = update[0].value if update else {}
+                            kind = value.get("kind", "review") if isinstance(value, dict) else "review"
                             continue
                         for ev in (update or {}).get("log", []):
                             self.events.append({"node": node, **ev})
@@ -110,6 +114,7 @@ class Run:
             with self.lock:
                 self.busy = False
                 self.waiting = interrupted and not self.error
+                self.waiting_for = kind if self.waiting else ""
 
     def start(self) -> None:
         payload = {"source": self.source}
@@ -202,10 +207,11 @@ def poll(run_id: str, since: int = 0) -> dict:
         events = run.events[since:]
         total = len(run.events)
         snapshot = run.snapshot
-        busy, waiting, error = run.busy, run.waiting, run.error
+        busy, waiting, error, waiting_for = run.busy, run.waiting, run.error, run.waiting_for
     return {"events": events, "next": total,
             "summary": summarize(snapshot, busy=busy, waiting=waiting, error=error,
-                                 usage=run.llm.usage.to_dict(), demo=run.demo, source=run.source, test_only=run.test_only)}
+                                 usage=run.llm.usage.to_dict(), demo=run.demo, source=run.source, test_only=run.test_only,
+                                 waiting_for=waiting_for)}
 
 
 @app.post("/api/runs/{run_id}/review")
@@ -214,6 +220,14 @@ def review(run_id: str, body: Review) -> dict:
     with run.lock:
         if not run.waiting or run.busy:
             raise HTTPException(409, "This run is not waiting for a review.")
+        if run.waiting_for == "bugs":
+            if body.decision not in ("fix", "stop"):
+                raise HTTPException(400, "Decision must be fix or stop.")
+            if body.decision == "fix" and not body.bugs:
+                raise HTTPException(400, "Pick at least one bug to fix.")
+            run.waiting, run.busy = False, True
+            run.resume({"decision": body.decision, "bugs": body.bugs})
+            return {"ok": True}
         if body.decision not in ("approve", "reject", "retry"):
             raise HTTPException(400, "Decision must be approve, reject or retry.")
         if body.decision == "retry" and not body.note.strip():
