@@ -105,11 +105,12 @@ def generate_mutants(source: str, lines: set[int], limit: int = 12) -> list[tupl
 
 
 def mutation_check(sb: Sandbox, diff: str, limit: int = 12, timeout_per_test: int = 10,
-                   suite_timeout: int = 300) -> dict:
+                   suite_timeout: int = 300, *, flaky=()) -> dict:
     """Run the suite against each mutant of the fixed lines. Returns score + survivors."""
     per_file = {f: ls for f, ls in changed_lines(diff).items() if f.endswith(".py") and not is_test_file(f)}
-    results, survivors = [], []
+    results, survivors, inconclusive = [], [], []
     budget = limit
+    known_flaky = set(flaky)
     for rel, lines in per_file.items():
         path: Path = sb.repo / rel
         original = path.read_text()
@@ -120,18 +121,21 @@ def mutation_check(sb: Sandbox, diff: str, limit: int = 12, timeout_per_test: in
         for desc, ln, mutated in mutants:
             path.write_text(mutated)
             try:
-                res = run_tests(sb, timeout_per_test=timeout_per_test, suite_timeout=suite_timeout,
-                                extra_args=["-x"])
+                res = run_tests(sb, timeout_per_test=timeout_per_test, suite_timeout=suite_timeout)
             finally:
                 path.write_text(original)
-            killed = bool(res.failed or res.collection_error or res.timed_out)
-            results.append({"file": rel, "line": ln, "mutation": desc, "killed": killed})
+            change = {"file": rel, "line": ln, "mutation": desc}
+            if not res.complete or not (res.successful or res.failed):
+                inconclusive.append({**change, "reason": res.collection_error or res.run_error or "No tests ran."})
+                continue
+            killed = bool(set(res.failed) - known_flaky)
+            results.append({**change, "killed": killed})
             if not killed:
-                survivors.append({"file": rel, "line": ln, "mutation": desc})
+                survivors.append(change)
         budget -= len(mutants)
         if budget <= 0:
             break
     total = len(results)
     killed = sum(r["killed"] for r in results)
     return {"total": total, "killed": killed, "score": round(killed / total, 2) if total else None,
-            "survivors": survivors, "results": results}
+            "survivors": survivors, "results": results, "inconclusive": inconclusive}

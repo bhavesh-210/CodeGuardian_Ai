@@ -41,15 +41,22 @@ def find_origin(sb: Sandbox, nodeid: str, timeout_per_run: int = 60, total_timeo
     snap.mkdir()
     _snapshot_tests(sb, snap)
     wt = add_worktree(sb, "bisect", newest)
-    check = [sys.executable, str(CHECKER), str(snap), nodeid, str(timeout_per_run)]
+    check = [sys.executable, str(CHECKER), str(snap), nodeid, str(timeout_per_run),
+             str(sb.root), sb.python, sb.docker_image]
     try:
         # the oldest commit must be "good", otherwise the bug has always been there
         run(["git", "checkout", "-q", oldest], cwd=wt)
-        first = run(check, cwd=wt, timeout=timeout_per_run + 30)
+        first = run(check, cwd=wt, timeout=timeout_per_run + 45)
+        if first.returncode == 125:
+            return {"found": False, "reason": "Could not run the selected test on the oldest commit: " + first.output[-300:]}
         if first.returncode != 0:
             return {"found": False, "reason": "The test already fails on the oldest commit; the bug has been there "
                                               "since the start (or the test needs newer code)."}
         run(["git", "checkout", "-q", newest], cwd=wt)
+        latest = run(check, cwd=wt, timeout=timeout_per_run + 45)
+        if latest.returncode != 1:
+            return {"found": False, "reason": "The selected test did not reproduce the failure on the latest "
+                                              "tracked commit. " + latest.output[-300:]}
         run(["git", "bisect", "start", newest, oldest], cwd=wt)
         res = run(["git", "bisect", "run", *check], cwd=wt, timeout=total_timeout)
         out = res.output

@@ -39,10 +39,11 @@
 
           <form class="runbox" id="runForm" novalidate>
             <label for="source" class="field-label">Project folder or GitHub URL</label>
+            <input id="source" name="source" type="text" autocomplete="off" spellcheck="false"
+                   placeholder="~/projects/my-app   or   https://github.com/you/repo">
             <div class="runbox-row">
-              <input id="source" name="source" type="text" autocomplete="off" spellcheck="false"
-                     placeholder="~/projects/my-app   or   https://github.com/you/repo">
               <button class="start" type="submit" id="startBtn">Fix this project</button>
+              <button class="plain" type="button" id="testOnlyBtn">Run tests only</button>
             </div>
             <details class="issue" id="issueBox">
               <summary>No failing test yet? Describe the bug</summary>

@@ -4,6 +4,7 @@ from __future__ import annotations
 from .tools.impact import summarize as impact_summary
 from .tools.inspector import is_test_file
 from .tools.patcher import diff_stats
+from .tools.test_runner import TestResult
 
 
 def source_only(diff: str) -> str:
@@ -25,7 +26,11 @@ def score_confidence(state: dict) -> tuple[str, list[str]]:
     a, r = diff_stats(source_only(state.get("candidate_diff", "")))
     files = [f for f in state.get("candidate_files", []) if not is_test_file(f)]
 
-    reasons.append("Full test suite green, no regressions, no new lint errors.")
+    after = TestResult.from_dict(state.get("after") or {})
+    reasons.append(f"Full suite completed ({after.counts()}) with no new test failures or lint errors.")
+    if after.failed:
+        downgrades += 1
+        reasons.append("Previously identified flaky tests still failed during verification.")
     if attempts == 1:
         reasons.append("Fixed on the first attempt.")
     elif attempts >= 3:
@@ -107,6 +112,7 @@ def build_report(state: dict, usage: dict) -> str:
     base = state.get("baseline", {}) or {}
     after = state.get("after", {}) or {}
     title = {"fixed": "Bug fixed", "gave_up": "Could not fix the bug", "nothing_to_fix": "Nothing to fix",
+             "no_tests": "No passing or failing tests", "tests_passed": "Tests passed", "tests_failed": "Tests failed",
              "error": "Run failed"}.get(status, status)
     lines = [f"# CodeGuardian report: {title}", ""]
     lines.append(f"**Project:** `{state.get('source', '')}`  ")
@@ -117,17 +123,20 @@ def build_report(state: dict, usage: dict) -> str:
         lines.append(f"**Confidence:** {state.get('confidence', '-')}  ")
     lines.append("")
 
-    if status in ("gave_up", "nothing_to_fix"):
+    if status in ("gave_up", "nothing_to_fix", "no_tests", "error"):
         lines += ["## Why it stopped", "", state.get("stop_reason", ""), ""]
 
     if state.get("explanation"):
         lines += ["## Root cause", "", state["explanation"], ""]
 
-    lines += ["## Tests", "",
-              f"Before: {len(base.get('passed', []))} passed, {len(base.get('failed', []))} failed.  "]
+    lines += ["## Tests", "", f"Before: {TestResult.from_dict(base).counts()}.  "]
     if after:
-        lines.append(f"After: {len(after.get('passed', []))} passed, {len(after.get('failed', []))} failed.")
+        lines.append(f"After: {TestResult.from_dict(after).counts()}.")
     lines += ["", "Tests that were failing (targets):", _fmt_tests(state.get("targets", [])), ""]
+    if status == "tests_failed":
+        for failure in base.get("failures", []):
+            details = failure.get("longrepr") or f"{failure['exc_type']}: {failure['message']}"
+            lines += [f"#### `{failure['nodeid']}` ({failure['phase']})", "", "~~~text", details, "~~~", ""]
     if state.get("flaky"):
         lines += ["Flaky tests (left out of the repair, pass rate shown):"]
         lines += [f"- `{k}`: passed {v:.0%} of runs" for k, v in state["flaky"].items()]
@@ -185,10 +194,12 @@ def build_report(state: dict, usage: dict) -> str:
                 lines.append(f"Not added: {repro.get('reason', '')}")
             lines.append("")
         mut = state.get("mutation") or {}
-        if mut.get("total"):
+        if mut.get("total") or mut.get("inconclusive"):
             lines += ["## Test strength (mutation testing)", "",
                       f"The test suite caught {mut['killed']} of {mut['total']} small deliberate bugs placed in the "
                       "fixed lines."]
+            if mut.get("inconclusive"):
+                lines.append(f"Mutants with inconclusive results: {len(mut['inconclusive'])}.")
             if mut["survivors"]:
                 lines.append("Mutants the tests did NOT catch (consider adding tests for these):")
                 lines += [f"- {m['file']}:{m['line']} {m['mutation']}" for m in mut["survivors"]]

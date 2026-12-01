@@ -169,21 +169,22 @@ function showFormError(msg, offerDemo) {
   });
 }
 
-async function startRun({ demo } = {}) {
+async function startRun({ demo, testOnly = false } = {}) {
   $("formError").hidden = true;
   const source = $("source").value.trim();
   const isShop = CONFIG && source === CONFIG.examples[0].path;
-  const useDemo = demo ?? ($("optDemo").checked && isShop);
-  $("startBtn").disabled = true;
+  const useDemo = !testOnly && (demo ?? ($("optDemo").checked && isShop));
+  $("startBtn").disabled = $("testOnlyBtn").disabled = true;
   try {
     const res = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source, issue: $("issue").value, demo: useDemo, settings: readSettings() }) });
+      body: JSON.stringify({ source, issue: testOnly ? "" : $("issue").value, demo: useDemo,
+        test_only: testOnly, settings: readSettings() }) });
     const data = await res.json();
     if (!res.ok) { showFormError(data.detail || "Could not start the run.", /No model/.test(data.detail || "")); return; }
     openRun(data.id, source);
   } catch {
     showFormError("Can't reach the CodeGuardian server. Is it still running in Terminal?");
-  } finally { $("startBtn").disabled = false; }
+  } finally { $("startBtn").disabled = $("testOnlyBtn").disabled = false; }
 }
 
 /* ================= run view ================= */
@@ -193,6 +194,7 @@ function openRun(id, source) {
   location.hash = `run=${id}`;
   $("home").hidden = true; $("run").hidden = false;
   $("feed").innerHTML = ""; $("benchGrid").innerHTML = ""; $("note").value = ""; $("proof").innerHTML = "";
+  delete $("proof").dataset.key;
   delete $("diffBox").dataset.autoOpened; delete $("diffBox").dataset.diff;
   setTitle(source);
   window.scrollTo({ top: 0 });
@@ -223,7 +225,8 @@ async function poll() {
     data.events.forEach(addEvent);
     render(data.summary);
     const s = data.summary;
-    const finished = !s.busy && !s.waiting && ["approved", "rejected", "gave_up", "nothing_to_fix", "error"].includes(s.status);
+    const finished = !s.busy && !s.waiting &&
+      ["approved", "rejected", "gave_up", "nothing_to_fix", "no_tests", "tests_passed", "tests_failed", "error"].includes(s.status);
     if (!finished) current.timer = setTimeout(poll, s.waiting ? 1500 : 650);
   } catch { current.timer = setTimeout(poll, 2000); }
 }
@@ -232,8 +235,16 @@ async function poll() {
 function renderBench(s) {
   const grid = $("benchGrid");
   const tests = s.tests || [];
+  const names = new Set(tests.map((t) => t.name));
+  for (const cell of grid.querySelectorAll("[data-name]")) {
+    if (!names.has(cell.dataset.name)) {
+      run.cells.delete(cell.dataset.name);
+      cell.remove();
+    }
+  }
   if (!tests.length) {
-    $("benchCount").textContent = s.status === "gave_up" ? "The tests couldn't load" : "Running the tests…";
+    $("benchCount").textContent = s.status === "no_tests" ? "No tests collected" :
+      ["gave_up", "error"].includes(s.status) ? "The tests couldn't complete" : "Running the tests…";
     if (!grid.children.length) grid.innerHTML = Array.from({ length: 8 }, () => '<li class="cell unknown"></li>').join("");
     return;
   }
@@ -250,12 +261,14 @@ function renderBench(s) {
       grid.appendChild(li);
     }
     const prev = run.cells.get(t.name);
-    if (prev !== state) {
+    if (prev !== state || labeled !== !!li.querySelector("span")) {
       li.className = `cell ${state}${prev && prev !== state && state === "pass" ? " flip" : ""}`;
       run.cells.set(t.name, state);
-      if (labeled) li.innerHTML = `${{ pass: CHECK, fail: CROSS, new: DASH, flaky: BANG }[state] || ""}<span>${esc(readable(t.short))}</span>`;
+      li.innerHTML = labeled ? `${{ pass: CHECK, fail: CROSS, new: DASH, flaky: BANG,
+        skipped: DASH, xfailed: DASH, xpassed: BANG, not_run: DASH }[state] || ""}<span>${esc(readable(t.short))}</span>` : "";
     }
-    const word = { pass: "passes", fail: "fails", new: "added by the agent", flaky: "flaky" }[state] || state;
+    const word = { pass: "passes", fail: "fails", new: "added by the agent", flaky: "flaky", skipped: "skipped",
+      xfailed: "failed as expected", xpassed: "passed unexpectedly", not_run: "not run after the fix" }[state] || state;
     li.title = `${t.short}: ${word}${t.after && t.before !== t.after ? ` (was ${t.before === "fail" ? "failing" : t.before})` : ""}`;
     li.setAttribute("aria-label", li.title);
   });
@@ -266,6 +279,12 @@ function renderBench(s) {
   let text = `${tests.length} tests: ${passing} passing, ${failing} failing`;
   if (tests.some((t) => t.after) && before !== failing) text += ` (was ${before} failing)`;
   if (flaky) text += `, ${flaky} flaky`;
+  for (const outcome of ["skipped", "xfailed", "xpassed"]) {
+    const count = now.filter((x) => x === outcome).length;
+    if (count) text += `, ${count} ${outcome}`;
+  }
+  const notRun = now.filter((x) => x === "not_run").length;
+  if (notRun) text += `, ${notRun} not run`;
   $("benchCount").textContent = text;
 }
 
@@ -365,8 +384,8 @@ function render(s) {
   const tag = $("tag");
   const active = s.stages.find((x) => x.state === "active");
   let kicker = "Inspection", title = "", sub = "", tone = "";
-  if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error; }
-  else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Every check below passed. Look over the change, then decide."; }
+  if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error || s.stop_reason; }
+  else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Look over the verification results and the patch."; }
   else if (s.busy || ["running", "starting"].includes(s.status)) {
     kicker = '<span class="spinner" aria-hidden="true"></span> Inspecting';
     title = active ? WORKING[active.key] : "Starting";
@@ -375,14 +394,22 @@ function render(s) {
   } else if (s.status === "approved") { tone = "pass"; kicker = "Passed inspection"; title = "Approved and committed"; sub = "The fix is on its own branch. Download the patch or the report below."; }
   else if (s.status === "rejected") { kicker = "Inspection closed"; title = "Fix rejected"; sub = "Nothing was committed."; }
   else if (s.status === "gave_up") { tone = "fail"; kicker = "Failed inspection"; title = "Couldn't fix this one"; sub = "The agent stopped instead of handing you a weak fix."; }
-  else if (s.status === "nothing_to_fix") { tone = "pass"; kicker = "Passed inspection"; title = "Nothing to fix"; sub = s.stop_reason; }
+  else if (s.status === "nothing_to_fix") {
+    tone = s.failing_before ? "" : "pass"; kicker = "Inspection complete"; title = "Nothing to fix"; sub = s.stop_reason;
+  }
+  else if (s.status === "no_tests") { kicker = "Inspection complete"; title = "No test verdict"; sub = s.stop_reason; }
+  else if (s.status === "tests_passed" || s.status === "tests_failed") {
+    const pass = s.status === "tests_passed";
+    tone = pass ? "pass" : "fail"; kicker = "Test run complete"; title = pass ? "Tests passed" : "Tests failed";
+    sub = s.stop_reason;
+  }
   tag.dataset.tone = tone;
   if (run.lastStatus !== s.status) { run.lastStatus = s.status; document.querySelector(".tag-wrap").scrollTop = 0; }
   $("verdictKicker").innerHTML = kicker;
   $("verdictTitle").textContent = title;
   $("verdictSub").textContent = sub;
 
-  const hasScore = s.failing_before !== null && s.failing_before !== undefined;
+  const hasScore = !s.test_only && s.failing_before !== null && s.failing_before !== undefined;
   $("score").hidden = !hasScore;
   if (hasScore) {
     $("scoreBefore").textContent = s.failing_before;
@@ -427,7 +454,7 @@ function render(s) {
     done.hidden = false;
     done.innerHTML = s.pr.url ? `Pull request opened: <a href="${esc(s.pr.url)}">${esc(s.pr.url)}</a>`
       : `Committed <code>${esc((s.pr.commit || "").slice(0, 8))}</code> on branch <code>${esc(s.pr.branch)}</code>.` + (s.pr.error ? `<br><small>${esc(s.pr.error)}</small>` : "");
-  } else if (["gave_up", "rejected"].includes(s.status) && s.stop_reason) {
+  } else if (["gave_up", "rejected", "error"].includes(s.status) && s.stop_reason) {
     done.hidden = false; done.className = "outcome neutral";
     done.innerHTML = esc(s.stop_reason) + (s.stop_detail ? `<details><summary>Technical details</summary><pre>${esc(s.stop_detail)}</pre></details>` : "");
   }
@@ -452,6 +479,7 @@ async function decide(decision) {
 
 /* ================= wire up ================= */
 $("runForm").addEventListener("submit", (e) => { e.preventDefault(); startRun(); });
+$("testOnlyBtn").addEventListener("click", () => startRun({ testOnly: true }));
 $("newRunBtn").addEventListener("click", goHome);
 $("settingsBtn").addEventListener("click", () => $("settings").showModal());
 $("modelPill").addEventListener("click", () => $("settings").showModal());

@@ -23,13 +23,13 @@ from ..report import build_report, score_confidence
 from ..tools import flaky as flaky_tool
 from ..tools import github_pr, impact as impact_tool, localize as localize_tool
 from ..tools import mutation as mutation_tool, origin as origin_tool, probe as probe_tool, repro as repro_tool
-from ..tools.guardrails import literals_from_tests, post_test_check, pre_test_check
+from ..tools.guardrails import literals_from_tests, new_failures, post_test_check, pre_test_check
 from ..tools.inspector import is_test_file, python_files, select_context
 from ..tools.patcher import PatchError, apply_edits, diff_hash, diff_stats, parse_edits
-from ..tools.sandbox import (Sandbox, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
+from ..tools.sandbox import (Sandbox, SandboxSetupError, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
                              files_since, remove_worktree, reset_to_clean)
 from ..tools.static_checks import ruff_error_count
-from ..tools.test_runner import Failure, Frame, run_tests
+from ..tools.test_runner import Failure, Frame, TestResult, run_tests
 from .state import AgentState
 
 
@@ -48,7 +48,7 @@ def _failures(state: AgentState) -> list[Failure]:
 def _protected(state: dict) -> list[str]:
     """Tests that must not break: originally passing + any fixed by a kept checkpoint."""
     flaky = set(state.get("flaky", {}))
-    base = state.get("protected") or (state.get("baseline") or {}).get("passed", [])
+    base = state.get("protected") or TestResult.from_dict(state.get("baseline") or {}).successful
     return [t for t in base if t not in flaky]
 
 
@@ -67,14 +67,25 @@ def _budget(cfg, checkpoints: int) -> int:
     return min(cfg.max_attempts + checkpoints, cfg.max_attempts * 2)
 
 
+def _post_check(state: AgentState, res: TestResult, ruff_before: int = 0, ruff_after: int = 0):
+    return post_test_check(_protected(state), state["targets"], res.successful, res.failed,
+                           res.collection_error, ruff_before, ruff_after,
+                           run_error=res.run_error or ("pytest timed out." if res.timed_out else ""),
+                           flaky=state.get("flaky", {}))
+
+
 def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = False,
-                install_deps: bool = True, checkpointer=None):
+                install_deps: bool = True, checkpointer=None, *, test_only: bool = False):
     cfg = cfg or default_settings
 
     # ================================================================ intake
     def setup(state: AgentState) -> dict:
-        sb = create_sandbox(state["source"], cfg.workspace_root, install_deps=install_deps,
-                            docker_image=cfg.docker_image)
+        try:
+            sb = create_sandbox(state["source"], cfg.workspace_root, install_deps=install_deps,
+                                docker_image=cfg.docker_image)
+        except SandboxSetupError as exc:
+            return {"sandbox": exc.sandbox.to_dict(), "status": "error", "stop_reason": str(exc),
+                    "log": [_ev("setup", str(exc).splitlines()[0])]}
         where = f" in Docker ({cfg.docker_image})" if cfg.docker_image else ""
         return {"sandbox": sb.to_dict(), "attempts": [], "attempt_no": 0, "warnings": [], "status": "running",
                 "tried_hashes": [], "candidates": ["__reset__"], "checkpoints": [],
@@ -84,29 +95,44 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     def run_tests_node(state: AgentState) -> dict:
         sb = _sb(state)
         res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
-        log = [_ev("run_tests", f"{len(res.passed)} passed, {len(res.failed)} failed",
-                   passed=len(res.passed), failed=len(res.failed))]
-        if res.collection_error and not res.failed:
+        log = [_ev("run_tests", res.counts(), passed=len(res.passed), failed=len(res.failed))]
+        if res.collection_error:
             return {"baseline": res.to_dict(), "status": "gave_up", "targets": [],
                     "stop_reason": "Tests could not be collected (import error, missing dependency or syntax error):\n"
                                    + res.collection_error[-1500:],
                     "log": log + [_ev("run_tests", "Collection error - cannot continue")]}
+        if not res.complete:
+            details = f"\n{res.raw_tail}" if res.raw_tail else ""
+            return {"baseline": res.to_dict(), "status": "gave_up", "targets": [],
+                    "stop_reason": f"{res.run_error or 'The test run was interrupted.'}{details}",
+                    "log": log + [_ev("run_tests", res.run_error or "Test run interrupted")]}
+        if test_only and (res.failed or res.all_green):
+            return {"baseline": res.to_dict(), "status": "tests_failed" if res.failed else "tests_passed",
+                    "targets": res.failed, "stop_reason": res.counts() + ".", "log": log}
         # a test that hangs until the timeout is a deterministic bug (e.g. an infinite loop): no need to re-run it
         hung = {f.nodeid for f in res.failures if "Timeout" in f.message or "Timeout" in f.exc_type}
-        flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns, cfg.test_timeout)
+        flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns,
+                                        cfg.test_timeout, cfg.suite_timeout)
         if flaky:
             log.append(_ev("run_tests", f"Flaky tests found, left out of the repair: {list(flaky)}", flaky=flaky))
         targets = [t for t in res.failed if t not in flaky]
         failures = [f.to_dict() for f in res.failures if f.nodeid in targets]
         if not targets:
-            if state.get("issue") and not state.get("issue_test"):
+            if not test_only and state.get("issue") and not state.get("issue_test"):
                 return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
                         "log": log + [_ev("run_tests", "No failing test yet; writing one from the issue text")]}
-            reason = "All tests pass." if not res.failed else "Only flaky tests fail; nothing deterministic to fix."
+            if res.failed:
+                reason, status = "Only flaky tests fail. No deterministic failure to repair.", "nothing_to_fix"
+            elif not res.all_green:
+                reason = "No tests were collected." if not res.total else "No tests ran to a passing or failing outcome."
+                status = "no_tests"
+            else:
+                reason = "All tests pass." if len(res.passed) == res.total else res.counts() + "."
+                status = "nothing_to_fix"
             return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
-                    "status": "nothing_to_fix", "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
+                    "status": status, "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
         return {"baseline": res.to_dict(), "flaky": flaky, "targets": targets, "failures": failures,
-                "protected": list(res.passed), "log": log}
+                "protected": res.successful, "log": log}
 
     def write_issue_test(state: AgentState) -> dict:
         sb = _sb(state)
@@ -114,10 +140,12 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                    if not is_test_file(str(p.relative_to(sb.repo))) and p.stat().st_size < 30_000}
         tests = {str(p.relative_to(sb.repo)): p.read_text() for p in python_files(sb.repo)
                  if is_test_file(str(p.relative_to(sb.repo))) and p.name != "conftest.py"}
+        base = TestResult.from_dict(state["baseline"])
         try:
             answer = llm.complete("issue_test", prompts.SYSTEM, prompts.issue_test(state["issue"], sources, tests))
             result = repro_tool.add_issue_test(sb, repro_tool.extract_test_code(answer),
-                                               f"test_issue_{sb.run_id}.py", cfg.test_timeout)
+                                               f"test_issue_{sb.run_id}.py", cfg.test_timeout, cfg.suite_timeout,
+                                               preferred_tests=base.successful + base.skipped + base.xfailed)
         except LLMError as e:
             result = {"status": "rejected", "reason": f"LLM error: {e}"}
         if result["status"] != "added":
@@ -211,7 +239,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return "reflect"
         seen = [a.get("diff_hash", "") for a in state.get("attempts", [])] + state.get("tried_hashes", [])
         common = {"sandbox": state["sandbox"], "targets": state["targets"], "attempt": state.get("attempt_no", 0) + 1,
-                  "baseline_passed": _protected(state),
+                  "baseline_passed": _protected(state), "flaky": state.get("flaky", {}),
                   "seen": seen}
         return [Send("evaluate_candidate", {**common, "index": i, "answer": a}) for i, a in enumerate(answers)]
 
@@ -220,7 +248,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         sb = Sandbox.from_dict(payload["sandbox"])
         i, answer = payload["index"], payload["answer"]
         result = {"index": i, "answer": answer, "diff": "", "hash": "", "files": [], "applied": False,
-                  "pre_ok": False, "reasons": [], "targets_passed": 0, "regressions": 0, "failed": -1}
+                  "pre_ok": False, "reasons": [], "targets_passed": 0, "regressions": 0, "complete": False}
         wt = add_worktree(sb, f"a{payload['attempt']}_c{i}")
         try:
             try:
@@ -237,12 +265,15 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             if not pre.ok:
                 return {"candidates": [result]}
             res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout, cwd=wt)
-            passed = set(res.passed)
+            passed = set(res.successful)
+            unexpected = new_failures(res.failed, payload["baseline_passed"], payload["targets"], payload["flaky"])
             result.update({"targets_passed": sum(t in passed for t in payload["targets"]),
-                           "regressions": sum(t not in passed for t in payload["baseline_passed"]),
-                           "failed": len(res.failed) if not res.collection_error else -1})
+                           "regressions": len(unexpected) + sum(t not in passed for t in payload["baseline_passed"]),
+                           "complete": res.complete})
             if res.collection_error:
                 result["reasons"].append("tests could not be collected")
+            elif not res.complete:
+                result["reasons"].append(res.run_error or "test run interrupted")
             return {"candidates": [result]}
         finally:
             remove_worktree(sb, wt)
@@ -254,8 +285,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
 
         def score(c):
             a, r = diff_stats(c["diff"])
-            green = c["pre_ok"] and c["targets_passed"] == n_targets and c["regressions"] == 0 and c["failed"] == 0
-            return (c["applied"], c["pre_ok"], green, c["targets_passed"] - c["regressions"], -(a + r))
+            green = c["complete"] and c["targets_passed"] == n_targets and c["regressions"] == 0
+            return (c["applied"], c["pre_ok"], green, c["complete"], c["targets_passed"] - c["regressions"], -(a + r))
 
         tried = state.get("tried_hashes", []) + [c["hash"] for c in cands if c["hash"]]
         table = [{"candidate": c["index"] + 1, "applied": c["applied"], "guardrails": c["pre_ok"],
@@ -298,9 +329,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
         files = state["candidate_files"]
         r_before, r_after = ruff_error_count(sb.baseline, files), ruff_error_count(sb.repo, files)
-        v = post_test_check(_protected(state), state["targets"],
-                            res.passed, res.failed, res.collection_error, r_before, r_after)
-        msg = f"{len(res.passed)} passed, {len(res.failed)} failed"
+        v = _post_check(state, res, r_before, r_after)
+        msg = res.counts()
         if v.ok:
             return {"after": res.to_dict(), "pending_outcome": "",
                     "log": [_ev("apply_and_test", f"All checks pass ({msg})", passed=len(res.passed), failed=len(res.failed))]}
@@ -310,14 +340,17 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             details += f"\nFirst failure: {f0.nodeid}\n{f0.exc_type}: {f0.message}\n{f0.longrepr[-1200:]}"
         elif res.collection_error:
             details += "\n" + res.collection_error[-1200:]
-        out = _fail(v.reasons[0][:160], details, len(res.failed) if not res.collection_error else -1,
+        elif not res.complete and res.raw_tail:
+            details += "\n" + res.raw_tail[-1200:]
+        out = _fail(v.reasons[0][:160], details, len(res.failed) if res.complete else -1,
                     [f.signature for f in res.failures])
-        out["pending_targets_ok"] = all(t in res.passed for t in state["targets"])
-        fixed_now = [t for t in state["targets"] if t in res.passed]
+        passed = set(res.successful)
+        out["pending_targets_ok"] = res.complete and all(t in passed for t in state["targets"])
+        fixed_now = [t for t in state["targets"] if t in passed]
         only_targets_left = all(r.startswith(tuple("0123456789")) and "target test" in r for r in v.reasons)
-        if fixed_now and only_targets_left and not res.collection_error:
+        if fixed_now and only_targets_left and res.complete:
             # partial progress with nothing broken: keep it instead of throwing it away
-            left = [t for t in state["targets"] if t not in res.passed]
+            left = [t for t in state["targets"] if t not in passed]
             out["pending_partial"] = {"fixed": fixed_now, "left": left,
                                       "failures": [f.to_dict() for f in res.failures if f.nodeid in left]}
             out["log"] = [_ev("apply_and_test", f"Partial progress ({msg}): fixed {len(fixed_now)} of "
@@ -402,7 +435,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         res = impact_tool.analyze(sb, full_files, cfg.impact_samples)
         n = state.get("attempt_no", 0) + 1
         attempt = {"number": n, "diff": state["candidate_diff"], "diff_hash": state["candidate_hash"],
-                   "outcome": "passed all checks", "reflection": "", "failing_after": 0, "signatures": []}
+                   "outcome": "passed all checks", "reflection": "",
+                   "failing_after": len(state["after"]["failed"]), "signatures": []}
         summary = "; ".join(f"{r['function']}() changed {r['outputs_changed']} of {r['previously_ok']} working outputs, "
                             f"fixed {r['crashes_fixed']} crashes, added {r['new_crashes']} new"
                             for r in res if r["status"] == "ok") or "no comparable functions"
@@ -420,19 +454,24 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                                   prompts.repro_test(state["failures"], state["candidate_diff"],
                                                      state.get("root_cause_hint", ""), existing))
             result = repro_tool.verify_repro(sb, repro_tool.extract_test_code(answer),
-                                             f"test_codeguardian_{sb.run_id}.py", cfg.test_timeout)
+                                             f"test_codeguardian_{sb.run_id}.py", cfg.test_timeout, cfg.suite_timeout,
+                                             preferred_tests=state["targets"])
         except LLMError as e:
             result = {"status": "rejected", "reason": f"LLM error: {e}"}
-        out = {"repro": result}
         if result["status"] == "added":
-            start = state.get("start_sha", "")
-            out.update({"candidate_diff": diff_since(sb, start) if start else current_diff(sb),
+            suite = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
+            verdict = _post_check(state, suite)
+            if verdict.ok and set(result["tests"]).issubset(suite.passed):
+                start = state.get("start_sha", "")
+                return {"repro": result, "after": suite.to_dict(),
+                        "candidate_diff": diff_since(sb, start) if start else current_diff(sb),
                         "candidate_files": files_since(sb, start) if start else changed_files(sb),
-                        "log": [_ev("repro_test", f"Added regression test {result['path']}: fails on the old code, "
-                                                  "passes on the fix", code=result["code"])]})
-        else:
-            out["log"] = [_ev("repro_test", f"Regression test not kept: {result['reason']}")]
-        return out
+                        "log": [_ev("repro_test", f"Added regression test {result['path']}: fails on the old code "
+                                    f"and passes in the fixed suite ({suite.counts()})", code=result["code"])]}
+            (sb.repo / result["path"]).unlink(missing_ok=True)
+            reason = "; ".join(verdict.reasons) or "the generated tests did not all pass in the full suite"
+            result = {"status": "rejected", "reason": reason}
+        return {"repro": result, "log": [_ev("repro_test", f"Regression test not kept: {result['reason']}")]}
 
     def test_strength(state: AgentState) -> dict:
         if not cfg.mutation:
@@ -440,9 +479,11 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         sb = _sb(state)
         # mutants are only made in source files (test files in the diff, like a new regression test, are skipped)
         res = mutation_tool.mutation_check(sb, state["candidate_diff"], cfg.max_mutants, cfg.test_timeout,
-                                           cfg.suite_timeout)
+                                           cfg.suite_timeout, flaky=state.get("flaky", {}))
         if not res["total"]:
-            return {"mutation": res, "log": [_ev("test_strength", "No mutants could be made from the changed lines")]}
+            message = ("Mutation check could not complete for any mutant" if res["inconclusive"]
+                       else "No mutants could be made from the changed lines")
+            return {"mutation": res, "log": [_ev("test_strength", message)]}
         return {"mutation": res,
                 "log": [_ev("test_strength", f"Tests caught {res['killed']} of {res['total']} bugs planted in the fixed lines",
                             mutation=res)]}
@@ -482,7 +523,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             out["status"] = "approved"
         elif d == "retry" and decision.get("note"):
             reset_to_clean(_sb(state))
-            out.update({"status": "running", "reviewer_note": decision["note"], "repro": {}, "mutation": {}})
+            out.update({"status": "running", "reviewer_note": decision["note"], "after": {}, "repro": {}, "mutation": {}})
         else:
             out["status"] = "rejected"
         return out
@@ -549,7 +590,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                      ("human_review", human_review), ("open_pr", open_pr)]:
         g.add_node(name, fn)
     g.add_edge(START, "setup")
-    g.add_edge("setup", "run_tests")
+    g.add_conditional_edges("setup", lambda state: "run_tests" if state["status"] == "running" else "report",
+                            ["run_tests", "report"])
     g.add_conditional_edges("run_tests", after_tests, ["localize", "write_issue_test", "report"])
     g.add_conditional_edges("write_issue_test", after_issue, ["run_tests", "report"])
     g.add_edge("localize", "hypothesize")

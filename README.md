@@ -33,12 +33,12 @@ setup → run_tests ──(no failing test + bug report)──► write_issue_te
 ## Quick start
 
 ```bash
-git clone https://github.com/bhavesh-210/codeguardian-ai && cd codeguardian-ai
+git clone https://github.com/bhavesh-210/CodeGuardian_Ai && cd CodeGuardian_Ai
 python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Scripts\activate
-pip install -r requirements.txt && pip install -e .
+python -m pip install -e '.[test]'
 cp .env.example .env        # add GEMINI_API_KEY (free: https://aistudio.google.com/apikey)
 
-pytest                                   # 24 tests, no API key needed (needs git installed)
+python -m pytest                          # no API key needed (needs git installed)
 codeguardian examples/shop --demo        # offline demo, no API key needed
 codeguardian examples/shop               # real run with Gemini
 python -m codeguardian.web               # web app at http://127.0.0.1:8501
@@ -51,9 +51,13 @@ codeguardian examples/issue_demo --issue-file examples/issue_demo/ISSUE.md   # b
 codeguardian https://github.com/you/repo                                      # clone, fix, open a PR (needs GITHUB_TOKEN)
 codeguardian path/to/project --fast                                           # fewer LLM calls (free-tier friendly)
 codeguardian path/to/project --candidates 3 --docker codeguardian-sandbox     # best-of-3, run code in Docker
+codeguardian path/to/project --test-only                                     # run the project's tests without a model
 ```
 
 The CLI pauses before committing: `y` approves, `n` rejects, `r` sends the agent back with your note.
+Use **Run tests only** in the dashboard to inspect test results and download the report without a model.
+CodeGuardian installs `requirements.txt` and standard Python packages declared by `pyproject.toml` or `setup.py`.
+Use `--no-install` if the project's dependencies are already available in the current Python environment.
 
 ## Features and where they live
 
@@ -83,6 +87,7 @@ The CLI pauses before committing: `y` approves, `n` rejects, `r` sends the agent
 
 ```bash
 git clone https://github.com/jkoppel/QuixBugs
+python -m pip install -e '.[eval]'
 python eval/quixbugs.py --quixbugs QuixBugs --out eval/cases/quixbugs                 # 40 cases
 python eval/run_eval.py --cases eval/cases/quixbugs --limit 10 --configs full baseline
 python eval/run_eval.py --cases eval/cases/faculty --configs full baseline              # faculty set

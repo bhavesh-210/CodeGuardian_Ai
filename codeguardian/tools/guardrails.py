@@ -55,21 +55,32 @@ def pre_test_check(diff: str, changed: list[str], seen_hashes: list[str], this_h
 
 
 def post_test_check(baseline_passed: list[str], target_failing: list[str], now_passed: list[str],
-                    now_failed: list[str], collection_error: str, ruff_before: int, ruff_after: int) -> Verdict:
+                    now_failed: list[str], collection_error: str, ruff_before: int, ruff_after: int,
+                    *, run_error: str = "", flaky=()) -> Verdict:
     v = Verdict(ok=True)
     passed = set(now_passed)
     if collection_error:
         v.reasons.append("Tests could not be collected after the patch (syntax or import error).")
+    elif run_error:
+        v.reasons.append(f"Test run did not complete: {run_error}")
     still_failing = [t for t in target_failing if t not in passed]
     if still_failing:
         v.reasons.append(f"{len(still_failing)} target test(s) still fail: {still_failing[:5]}")
     regressions = [t for t in baseline_passed if t not in passed]
     if regressions:
         v.reasons.append(f"Regression: {len(regressions)} previously passing test(s) now fail: {regressions[:5]}")
+    unexpected = new_failures(now_failed, baseline_passed, target_failing, flaky)
+    if unexpected:
+        v.reasons.append(f"Regression: {len(unexpected)} new test failure(s): {unexpected[:5]}")
     if ruff_after > ruff_before:
         v.reasons.append(f"Patch adds {ruff_after - ruff_before} new lint error(s) (ruff).")
     v.ok = not v.reasons
     return v
+
+
+def new_failures(failed: list[str], protected: list[str], targets: list[str], flaky) -> list[str]:
+    known = set(protected) | set(targets) | set(flaky)
+    return [test for test in failed if test not in known]
 
 
 def literals_from_tests(repo: Path, nodeids: list[str]) -> set[str]:
