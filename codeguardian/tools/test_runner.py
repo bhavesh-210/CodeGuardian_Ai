@@ -138,7 +138,7 @@ def run_tests(sb: Sandbox, nodeids: list[str] | None = None, timeout_per_test: i
            f"--json-report-file={report}", f"--timeout={timeout_per_test}", "--maxfail=0",
            "-o", "console_output_style=classic"]
     cmd += extra_args or []
-    cmd += nodeids or []
+    cmd += nodeids or (sb.test_paths.split() if sb.test_paths else [])
     res = sb.exec(cmd, cwd=workdir, timeout=suite_timeout)
 
     result = TestResult(timed_out=res.timed_out, raw_tail=res.output[-3000:], exit_code=res.returncode)

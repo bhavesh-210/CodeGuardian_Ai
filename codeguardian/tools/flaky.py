@@ -11,14 +11,14 @@ from .test_runner import run_tests
 
 
 def detect_flaky(sb: Sandbox, failing: list[str], reruns: int = 3, timeout_per_test: int = 10,
-                 suite_timeout: int = 300) -> dict[str, float]:
+                 suite_timeout: int = 300, nodeids: list[str] | None = None) -> dict[str, float]:
     """Look for changing results under the same suite and fixture order."""
     if not failing or reruns <= 0:
         return {}
     passes = {n: 0 for n in failing}
     observations = dict.fromkeys(failing, 1)  # the initial suite failure
     for _ in range(reruns):
-        res = run_tests(sb, timeout_per_test=timeout_per_test, suite_timeout=suite_timeout)
+        res = run_tests(sb, nodeids=nodeids or None, timeout_per_test=timeout_per_test, suite_timeout=suite_timeout)
         if not res.complete:
             continue
         for nodeid in res.successful:

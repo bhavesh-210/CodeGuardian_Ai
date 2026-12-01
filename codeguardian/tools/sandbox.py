@@ -72,6 +72,7 @@ class Sandbox:
     python: str         # interpreter used to run the project's code
     source: str         # original path or URL
     docker_image: str = ""
+    test_paths: str = ""   # space-separated pytest paths to run instead of the whole suite (optional)
 
     def git(self, *args: str, timeout: int = 60, cwd: Path | None = None) -> CmdResult:
         return run(["git", *args], cwd=cwd or self.repo, timeout=timeout)
@@ -114,7 +115,7 @@ class Sandbox:
     @staticmethod
     def from_dict(d: dict) -> "Sandbox":
         return Sandbox(d["run_id"], Path(d["root"]), Path(d["repo"]), Path(d["baseline"]), d["branch"],
-                       d["python"], d["source"], d.get("docker_image", ""))
+                       d["python"], d["source"], d.get("docker_image", ""), d.get("test_paths", ""))
 
 
 def _git_identity(repo: Path) -> None:
@@ -129,7 +130,7 @@ class SandboxSetupError(RuntimeError):
 
 
 def create_sandbox(source: str, workspace_root: str = ".codeguardian_runs", install_deps: bool = True,
-                   docker_image: str = "") -> Sandbox:
+                   docker_image: str = "", test_paths: str = "") -> Sandbox:
     """Copy a local folder (or clone a GitHub URL) into an isolated working directory."""
     run_id = uuid.uuid4().hex[:8]
     root = Path(workspace_root).resolve() / run_id
@@ -169,7 +170,7 @@ def create_sandbox(source: str, workspace_root: str = ".codeguardian_runs", inst
     shutil.copytree(repo, baseline, ignore=IGNORE)
 
     python = "python" if docker_image else sys.executable
-    sb = Sandbox(run_id, root, repo, baseline, branch, python, source, docker_image)
+    sb = Sandbox(run_id, root, repo, baseline, branch, python, source, docker_image, test_paths.strip())
     if install_deps:
         _install_environment(sb)
     return sb

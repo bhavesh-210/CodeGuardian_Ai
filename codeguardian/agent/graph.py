@@ -28,6 +28,7 @@ from ..tools.inspector import is_test_file, python_files, select_context
 from ..tools.patcher import PatchError, apply_edits, diff_hash, diff_stats, parse_edits
 from ..tools.sandbox import (Sandbox, SandboxSetupError, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
                              files_since, remove_worktree, reset_to_clean)
+from ..tools.selection import focus_tests, is_large
 from ..tools.static_checks import ruff_error_count
 from ..tools.test_runner import Failure, Frame, TestResult, run_tests
 from .state import AgentState
@@ -52,6 +53,16 @@ def _protected(state: dict) -> list[str]:
     return [t for t in base if t not in flaky]
 
 
+def _ignored(state: dict) -> dict:
+    """Failing tests the repair must not judge: flaky ones and bugs the user chose not to fix."""
+    return {**state.get("flaky", {}), **{t: 0.0 for t in state.get("deferred", [])}}
+
+
+def _all_tests(state: dict) -> list[str]:
+    base = TestResult.from_dict(state.get("baseline") or {})
+    return [*base.passed, *base.failed, *base.skipped, *base.xfailed, *base.xpassed]
+
+
 def _hint(answer: str) -> str:
     return next((ln.split(":", 1)[1].strip() for ln in answer.splitlines()
                  if ln.strip().upper().startswith("ROOT CAUSE:")), "")
@@ -71,18 +82,19 @@ def _post_check(state: AgentState, res: TestResult, ruff_before: int = 0, ruff_a
     return post_test_check(_protected(state), state["targets"], res.successful, res.failed,
                            res.collection_error, ruff_before, ruff_after,
                            run_error=res.run_error or ("pytest timed out." if res.timed_out else ""),
-                           flaky=state.get("flaky", {}))
+                           flaky=_ignored(state))
 
 
 def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = False,
-                install_deps: bool = True, checkpointer=None, *, test_only: bool = False):
+                install_deps: bool = True, checkpointer=None, *, test_only: bool = False,
+                scan_only: bool = False):
     cfg = cfg or default_settings
 
     # ================================================================ intake
     def setup(state: AgentState) -> dict:
         try:
             sb = create_sandbox(state["source"], cfg.workspace_root, install_deps=install_deps,
-                                docker_image=cfg.docker_image)
+                                docker_image=cfg.docker_image, test_paths=cfg.test_paths)
         except SandboxSetupError as exc:
             return {"sandbox": exc.sandbox.to_dict(), "status": "error", "stop_reason": str(exc),
                     "log": [_ev("setup", str(exc).splitlines()[0])]}
@@ -111,8 +123,10 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                     "targets": res.failed, "stop_reason": res.counts() + ".", "log": log}
         # a test that hangs until the timeout is a deterministic bug (e.g. an infinite loop): no need to re-run it
         hung = {f.nodeid for f in res.failures if "Timeout" in f.message or "Timeout" in f.exc_type}
-        flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns,
-                                        cfg.test_timeout, cfg.suite_timeout)
+        rerun = [t for t in res.failed if t not in hung]
+        # on a big suite, re-run only the failing tests' files to look for flakiness
+        scope = sorted({t.split("::", 1)[0] for t in rerun}) if is_large(res.total, cfg.focus_threshold) else None
+        flaky = flaky_tool.detect_flaky(sb, rerun, cfg.flaky_reruns, cfg.test_timeout, cfg.suite_timeout, nodeids=scope)
         if flaky:
             log.append(_ev("run_tests", f"Flaky tests found, left out of the repair: {list(flaky)}", flaky=flaky))
         targets = [t for t in res.failed if t not in flaky]
@@ -160,8 +174,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     def localize_node(state: AgentState) -> dict:
         sb = _sb(state)
         base = state["baseline"]
-        suspicious = localize_tool.localize(sb, state["targets"], base["passed"], cfg.top_suspicious,
+        found = localize_tool.localize_full(sb, state["targets"], base["passed"], cfg.top_suspicious,
                                             cfg.test_timeout, cfg.suite_timeout)
+        suspicious = found["suspicious"]
         context = select_context(sb.repo, _failures(state), suspicious)
         top = ", ".join(f"{s['file']}:{s['line']} ({s['score']})" for s in suspicious[:3]) or "none"
         log = [_ev("localize", f"Top suspicious lines: {top}", suspicious=suspicious[:5], snippets=len(context))]
@@ -239,8 +254,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return "reflect"
         seen = [a.get("diff_hash", "") for a in state.get("attempts", [])] + state.get("tried_hashes", [])
         common = {"sandbox": state["sandbox"], "targets": state["targets"], "attempt": state.get("attempt_no", 0) + 1,
-                  "baseline_passed": _protected(state), "flaky": state.get("flaky", {}),
-                  "seen": seen}
+                  "baseline_passed": _protected(state), "flaky": _ignored(state),
+                  "seen": seen, "all_tests": _all_tests(state)}
         return [Send("evaluate_candidate", {**common, "index": i, "answer": a}) for i, a in enumerate(answers)]
 
     def evaluate_candidate(payload: dict) -> dict:
@@ -264,12 +279,18 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                            "reasons": list(pre.reasons)})
             if not pre.ok:
                 return {"candidates": [result]}
-            res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout, cwd=wt)
+            # on a big suite, screen candidates with the related tests only (the chosen one gets the full run)
+            all_tests = payload.get("all_tests", [])
+            focus = (focus_tests(wt, all_tests, payload["targets"], files)
+                     if is_large(len(all_tests), cfg.focus_threshold) else [])
+            res = run_tests(sb, nodeids=focus or None, timeout_per_test=cfg.test_timeout,
+                            suite_timeout=cfg.suite_timeout, cwd=wt)
             passed = set(res.successful)
+            in_scope = [t for t in payload["baseline_passed"] if not focus or t.split("::", 1)[0] in focus]
             unexpected = new_failures(res.failed, payload["baseline_passed"], payload["targets"], payload["flaky"])
             result.update({"targets_passed": sum(t in passed for t in payload["targets"]),
-                           "regressions": len(unexpected) + sum(t not in passed for t in payload["baseline_passed"]),
-                           "complete": res.complete})
+                           "regressions": len(unexpected) + sum(t not in passed for t in in_scope),
+                           "complete": res.complete, "focused": len(focus)})
             if res.collection_error:
                 result["reasons"].append("tests could not be collected")
             elif not res.complete:
@@ -308,7 +329,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                 "tried_hashes": [h for h in tried if h != best["hash"]],
                 "candidate_table": {"picked": best["index"] + 1, "rows": table},
                 "log": [_ev("select_candidate", f"Picked candidate {best['index'] + 1} of {len(cands)}: it fixed "
-                                                f"{best['targets_passed']} of {n_targets} failing tests in its own copy",
+                                                f"{best['targets_passed']} of {n_targets} failing tests in its own copy"
+                                                + (f" (screened with {best['focused']} related test files; the full "
+                                                   "suite runs next)" if best.get("focused") else ""),
                             candidates=table, diff=diff)]}
 
     def validate_patch(state: AgentState) -> dict:
@@ -478,8 +501,11 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return {}
         sb = _sb(state)
         # mutants are only made in source files (test files in the diff, like a new regression test, are skipped)
+        all_tests = _all_tests(state)
+        focus = (focus_tests(sb.repo, all_tests, state["targets"], state.get("candidate_files", []))
+                 if is_large(len(all_tests), cfg.focus_threshold) else None)
         res = mutation_tool.mutation_check(sb, state["candidate_diff"], cfg.max_mutants, cfg.test_timeout,
-                                           cfg.suite_timeout, flaky=state.get("flaky", {}))
+                                           cfg.suite_timeout, flaky=_ignored(state), nodeids=focus)
         if not res["total"]:
             message = ("Mutation check could not complete for any mutant" if res["inconclusive"]
                        else "No mutants could be made from the changed lines")

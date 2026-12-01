@@ -105,7 +105,7 @@ def generate_mutants(source: str, lines: set[int], limit: int = 12) -> list[tupl
 
 
 def mutation_check(sb: Sandbox, diff: str, limit: int = 12, timeout_per_test: int = 10,
-                   suite_timeout: int = 300, *, flaky=()) -> dict:
+                   suite_timeout: int = 300, *, flaky=(), nodeids: list[str] | None = None) -> dict:
     """Run the suite against each mutant of the fixed lines. Returns score + survivors."""
     per_file = {f: ls for f, ls in changed_lines(diff).items() if f.endswith(".py") and not is_test_file(f)}
     results, survivors, inconclusive = [], [], []
@@ -121,7 +121,8 @@ def mutation_check(sb: Sandbox, diff: str, limit: int = 12, timeout_per_test: in
         for desc, ln, mutated in mutants:
             path.write_text(mutated)
             try:
-                res = run_tests(sb, timeout_per_test=timeout_per_test, suite_timeout=suite_timeout)
+                res = run_tests(sb, nodeids=nodeids or None, timeout_per_test=timeout_per_test,
+                                suite_timeout=suite_timeout)
             finally:
                 path.write_text(original)
             change = {"file": rel, "line": ln, "mutation": desc}

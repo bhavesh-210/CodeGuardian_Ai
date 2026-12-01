@@ -32,8 +32,16 @@ def ochiai(failed_s: int, passed_s: int, total_failed: int) -> float:
 def localize(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8,
              timeout_per_test: int = 10, suite_timeout: int = 300) -> list[dict]:
     """Return the top-N suspicious source lines: [{file, line, score, code}]."""
+    return localize_full(sb, failing, passing, top_n, timeout_per_test, suite_timeout)["suspicious"]
+
+
+def localize_full(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8,
+                  timeout_per_test: int = 10, suite_timeout: int = 300) -> dict:
+    """Top-N suspicious lines, plus each failing test's own most suspicious line
+    ({"suspicious": [...], "per_test": {nodeid: {file, line, score}}})."""
+    empty = {"suspicious": [], "per_test": {}}
     if not failing:
-        return []
+        return empty
     out_dir = sb.repo / ".codeguardian"
     out_dir.mkdir(exist_ok=True)
     data_file = out_dir / ".coverage"
@@ -46,21 +54,24 @@ def localize(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8
     # test context per line, which would break per-test Ochiai scoring.
     env = {"COVERAGE_FILE": str(data_file), "COVERAGE_CORE": "ctrace"}
     sb.exec(["-m", "pytest", "-q", "-p", "no:cacheprovider", *isolation_args(sb.repo), f"--timeout={timeout_per_test}",
-             "--cov=.", "--cov-context=test", "--cov-report="], cwd=sb.repo, timeout=suite_timeout, env=env)
+             "--cov=.", "--cov-context=test", "--cov-report=", *sb.test_paths.split()], cwd=sb.repo,
+            timeout=suite_timeout, env=env)
     if not data_file.exists():
         # pytest-cov not installed: fall back to coverage's own dynamic contexts
         sb.exec(["-m", "coverage", "run", "--source=.", "--context=test", "-m", "pytest", "-q",
-                 "-p", "no:cacheprovider", *isolation_args(sb.repo), f"--timeout={timeout_per_test}"], cwd=sb.repo, timeout=suite_timeout, env=env)
+                 "-p", "no:cacheprovider", *isolation_args(sb.repo), f"--timeout={timeout_per_test}",
+                 *sb.test_paths.split()], cwd=sb.repo, timeout=suite_timeout, env=env)
     if not data_file.exists():
-        return []
+        return empty
     sb.exec(["-m", "coverage", "json", "--show-contexts", "-o", str(json_file)], cwd=sb.repo, timeout=120, env=env)
     if not json_file.exists():
-        return []
+        return empty
 
     data = json.loads(json_file.read_text())
     failing_set, passing_set = set(failing), set(passing)
     total_failed = len(failing_set)
     scored = []
+    per_test: dict[str, tuple] = {}
     for rel, info in data.get("files", {}).items():
         rel_norm = str(Path(rel))
         if is_test_file(rel_norm) or rel_norm.startswith(".codeguardian"):
@@ -72,7 +83,12 @@ def localize(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8
             p_s = sum(1 for t in tests if t in passing_set)
             if f_s == 0:
                 continue
-            scored.append((ochiai(f_s, p_s, total_failed), rel_norm, int(line_str), f_s, p_s))
+            score = ochiai(f_s, p_s, total_failed)
+            scored.append((score, rel_norm, int(line_str), f_s, p_s))
+            for t in tests & failing_set:
+                best = per_test.get(t)
+                if best is None or (score, -p_s) > (best[0], -best[3]):
+                    per_test[t] = (score, rel_norm, int(line_str), p_s)
 
     scored.sort(key=lambda x: (-x[0], x[1], x[2]))
     results = []
@@ -87,4 +103,5 @@ def localize(sb: Sandbox, failing: list[str], passing: list[str], top_n: int = 8
         code = lines[line - 1].strip() if 0 < line <= len(lines) else ""
         results.append({"file": rel, "line": line, "score": round(score, 3),
                         "failed_hits": f_s, "passed_hits": p_s, "code": code})
-    return results
+    return {"suspicious": results,
+            "per_test": {t: {"file": f, "line": ln, "score": round(sc, 3)} for t, (sc, f, ln, _) in per_test.items()}}

@@ -61,15 +61,45 @@ def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool =
     return graph.get_state(config).values
 
 
+def print_bugs(bugs: list[dict]) -> None:
+    print("\n" + "=" * 70)
+    print(f"Found {len(bugs)} bug{'s' if len(bugs) != 1 else ''}. No code has been changed yet.\n")
+    for b in bugs:
+        where = (f"{b['file']}:{b['line']}" + (f" in {b['function']}()" if b["function"] else "")
+                 if b["file"] else "not located yet")
+        print(f"  [{b['id']}] {b['title']}")
+        print(f"      where : {where}   ({b['confidence']})")
+        if b["code"]:
+            print(f"      line  : {b['code']}")
+        if b["cause"]:
+            print(f"      cause : {b['cause']}")
+        print(f"      tests : {len(b['tests'])} failing ({', '.join(t.split('::')[-1] for t in b['tests'][:4])})")
+    print("=" * 70)
+
+
+def _ask_bugs(bugs: list[dict], interactive: bool) -> dict:
+    print_bugs(bugs)
+    if not interactive:
+        return {"decision": "stop"}
+    ans = input("Fix them? [a = all / numbers like 1,3 / n = stop here]: ").strip().lower()
+    if ans in ("", "a", "all", "y", "yes"):
+        return {"decision": "fix", "bugs": [b["id"] for b in bugs]}
+    ids = [int(x) for x in ans.replace(" ", ",").split(",") if x.isdigit()]
+    valid = [i for i in ids if any(b["id"] == i for b in bugs)]
+    return {"decision": "fix", "bugs": valid} if valid else {"decision": "stop"}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="CodeGuardian AI - autonomous Python debugging agent")
     ap.add_argument("source", help="local project folder or GitHub URL")
     ap.add_argument("--auto-approve", action="store_true", help="skip the human approval step")
     ap.add_argument("--test-only", action="store_true", help="run the test suite without a model or repairs")
+    ap.add_argument("--scan", action="store_true", help="find and explain the bugs, but do not change any code")
     ap.add_argument("--no-install", action="store_true", help="do not install the project's Python dependencies")
     ap.add_argument("--issue", default="", help="bug report text; used to write a failing test when none fails yet")
     ap.add_argument("--issue-file", help="read the bug report from a file")
     ap.add_argument("--candidates", type=int, help="candidate fixes per attempt (best-of-N)")
+    ap.add_argument("--tests", help="only run these test paths, e.g. \"tests/unit tests/test_api.py\"")
     ap.add_argument("--docker", metavar="IMAGE", help="run project code in this Docker image (see Dockerfile.sandbox)")
     ap.add_argument("--demo", action="store_true", help="offline scripted LLM (only for examples/shop)")
     ap.add_argument("--fast", action="store_true", help="skip probes, mutation testing and the regression test "
@@ -80,6 +110,8 @@ def main(argv=None) -> int:
         cfg = replace(cfg, candidates=args.candidates)
     if args.docker:
         cfg = replace(cfg, docker_image=args.docker)
+    if args.tests:
+        cfg = replace(cfg, test_paths=args.tests)
     if args.fast:
         cfg = replace(cfg, probes=False, mutation=False, repro_tests=False, candidates=1)
     issue = args.issue

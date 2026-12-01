@@ -66,12 +66,17 @@ class Settings:
     workspace_root: str = field(default_factory=lambda: os.environ.get("CG_WORKSPACE", os.path.join(tempfile.gettempdir(), "codeguardian_runs")))
 
     # Advanced features (each can be switched off for ablations or to save free-tier calls)
+    scan_first: bool = field(default_factory=lambda: _bool("CG_SCAN_FIRST", True))   # report bugs, fix on approval
     candidates: int = field(default_factory=lambda: _int("CG_CANDIDATES", 2))        # best-of-N fixes per attempt
     probes: bool = field(default_factory=lambda: _bool("CG_PROBES", True))            # sandbox probes for hypotheses
     bisect: bool = field(default_factory=lambda: _bool("CG_BISECT", True))            # bug-origin finder
     repro_tests: bool = field(default_factory=lambda: _bool("CG_REPRO_TESTS", True))  # write a regression test
     mutation: bool = field(default_factory=lambda: _bool("CG_MUTATION", True))        # test strength check
     max_mutants: int = field(default_factory=lambda: _int("CG_MAX_MUTANTS", 10))
+    # run only these pytest paths instead of the whole suite, e.g. "tests/unit" (space-separated)
+    test_paths: str = field(default_factory=lambda: os.environ.get("CG_TEST_PATHS", ""))
+    # suites bigger than this run only related tests while searching (full suite once on the chosen fix)
+    focus_threshold: int = field(default_factory=lambda: _int("CG_FOCUS_THRESHOLD", 150))
     docker_image: str = field(default_factory=lambda: os.environ.get("CG_DOCKER_IMAGE", ""))
 
 
