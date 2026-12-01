@@ -84,8 +84,12 @@ class TestResult:
         return not (self.collection_error or self.run_error or self.timed_out)
 
     @property
+    def successful(self) -> list[str]:
+        return self.passed + self.xpassed
+
+    @property
     def all_green(self) -> bool:
-        return self.complete and self.exit_code in (None, 0) and not self.failed and bool(self.passed or self.xpassed)
+        return self.complete and self.exit_code in (None, 0) and not self.failed and bool(self.successful)
 
     def counts(self) -> str:
         counts = [f"{len(self.passed)} passed", f"{len(self.failed)} failed"]

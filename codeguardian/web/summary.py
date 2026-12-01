@@ -20,9 +20,18 @@ def proof(state: dict) -> list[dict]:
     items = []
     base, after = state.get("baseline") or {}, state.get("after") or {}
     if after:
-        items.append({"status": "pass" if not after.get("failed") else "fail", "title": "Every test passes",
-                      "detail": f"{len(after.get('passed', []))} of {len(after.get('passed', [])) + len(after.get('failed', []))}"
-                                f" pass now; {len(base.get('failed', []))} were failing."})
+        result = TestResult.from_dict(after)
+        remaining = set(result.failed)
+        if not result.complete or (remaining - set(state.get("flaky", {}))):
+            status, title = "fail", "Test verification failed"
+        elif remaining:
+            status, title = "warn", "Known flaky tests still fail"
+        elif len(result.passed) == result.total:
+            status, title = "pass", "Every test passes"
+        else:
+            status, title = "pass", "Test suite verified"
+        items.append({"status": status, "title": title, "detail": f"{result.counts()}. "
+                      f"{len(base.get('failed', []))} were failing before the fix."})
     lines = sum(diff_stats(source_only(state.get("candidate_diff", ""))))
     items.append({"status": "pass", "title": "No cheating",
                   "detail": f"Tests untouched, nothing that passed broke, {lines} lines changed."})

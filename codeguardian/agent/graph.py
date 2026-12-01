@@ -23,13 +23,13 @@ from ..report import build_report, score_confidence
 from ..tools import flaky as flaky_tool
 from ..tools import github_pr, impact as impact_tool, localize as localize_tool
 from ..tools import mutation as mutation_tool, origin as origin_tool, probe as probe_tool, repro as repro_tool
-from ..tools.guardrails import literals_from_tests, post_test_check, pre_test_check
+from ..tools.guardrails import literals_from_tests, new_failures, post_test_check, pre_test_check
 from ..tools.inspector import is_test_file, python_files, select_context
 from ..tools.patcher import PatchError, apply_edits, diff_hash, diff_stats, parse_edits
 from ..tools.sandbox import (Sandbox, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
                              files_since, remove_worktree, reset_to_clean)
 from ..tools.static_checks import ruff_error_count
-from ..tools.test_runner import Failure, Frame, run_tests
+from ..tools.test_runner import Failure, Frame, TestResult, run_tests
 from .state import AgentState
 
 
@@ -48,7 +48,7 @@ def _failures(state: AgentState) -> list[Failure]:
 def _protected(state: dict) -> list[str]:
     """Tests that must not break: originally passing + any fixed by a kept checkpoint."""
     flaky = set(state.get("flaky", {}))
-    base = state.get("protected") or (state.get("baseline") or {}).get("passed", [])
+    base = state.get("protected") or TestResult.from_dict(state.get("baseline") or {}).successful
     return [t for t in base if t not in flaky]
 
 
@@ -65,6 +65,13 @@ def _fail(outcome: str, details: str, failing_after: int = -1, signatures=None) 
 def _budget(cfg, checkpoints: int) -> int:
     # every kept partial fix earns one more attempt, up to twice the normal budget
     return min(cfg.max_attempts + checkpoints, cfg.max_attempts * 2)
+
+
+def _post_check(state: AgentState, res: TestResult, ruff_before: int = 0, ruff_after: int = 0):
+    return post_test_check(_protected(state), state["targets"], res.successful, res.failed,
+                           res.collection_error, ruff_before, ruff_after,
+                           run_error=res.run_error or ("pytest timed out." if res.timed_out else ""),
+                           flaky=state.get("flaky", {}))
 
 
 def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = False,
@@ -117,7 +124,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
                     "status": status, "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
         return {"baseline": res.to_dict(), "flaky": flaky, "targets": targets, "failures": failures,
-                "protected": list(res.passed), "log": log}
+                "protected": res.successful, "log": log}
 
     def write_issue_test(state: AgentState) -> dict:
         sb = _sb(state)
@@ -222,7 +229,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return "reflect"
         seen = [a.get("diff_hash", "") for a in state.get("attempts", [])] + state.get("tried_hashes", [])
         common = {"sandbox": state["sandbox"], "targets": state["targets"], "attempt": state.get("attempt_no", 0) + 1,
-                  "baseline_passed": _protected(state),
+                  "baseline_passed": _protected(state), "flaky": state.get("flaky", {}),
                   "seen": seen}
         return [Send("evaluate_candidate", {**common, "index": i, "answer": a}) for i, a in enumerate(answers)]
 
@@ -231,7 +238,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         sb = Sandbox.from_dict(payload["sandbox"])
         i, answer = payload["index"], payload["answer"]
         result = {"index": i, "answer": answer, "diff": "", "hash": "", "files": [], "applied": False,
-                  "pre_ok": False, "reasons": [], "targets_passed": 0, "regressions": 0, "failed": -1}
+                  "pre_ok": False, "reasons": [], "targets_passed": 0, "regressions": 0, "complete": False}
         wt = add_worktree(sb, f"a{payload['attempt']}_c{i}")
         try:
             try:
@@ -248,12 +255,15 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             if not pre.ok:
                 return {"candidates": [result]}
             res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout, cwd=wt)
-            passed = set(res.passed)
+            passed = set(res.successful)
+            unexpected = new_failures(res.failed, payload["baseline_passed"], payload["targets"], payload["flaky"])
             result.update({"targets_passed": sum(t in passed for t in payload["targets"]),
-                           "regressions": sum(t not in passed for t in payload["baseline_passed"]),
-                           "failed": len(res.failed) if not res.collection_error else -1})
+                           "regressions": len(unexpected) + sum(t not in passed for t in payload["baseline_passed"]),
+                           "complete": res.complete})
             if res.collection_error:
                 result["reasons"].append("tests could not be collected")
+            elif not res.complete:
+                result["reasons"].append(res.run_error or "test run interrupted")
             return {"candidates": [result]}
         finally:
             remove_worktree(sb, wt)
@@ -265,8 +275,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
 
         def score(c):
             a, r = diff_stats(c["diff"])
-            green = c["pre_ok"] and c["targets_passed"] == n_targets and c["regressions"] == 0 and c["failed"] == 0
-            return (c["applied"], c["pre_ok"], green, c["targets_passed"] - c["regressions"], -(a + r))
+            green = c["complete"] and c["targets_passed"] == n_targets and c["regressions"] == 0
+            return (c["applied"], c["pre_ok"], green, c["complete"], c["targets_passed"] - c["regressions"], -(a + r))
 
         tried = state.get("tried_hashes", []) + [c["hash"] for c in cands if c["hash"]]
         table = [{"candidate": c["index"] + 1, "applied": c["applied"], "guardrails": c["pre_ok"],
@@ -309,9 +319,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
         files = state["candidate_files"]
         r_before, r_after = ruff_error_count(sb.baseline, files), ruff_error_count(sb.repo, files)
-        v = post_test_check(_protected(state), state["targets"],
-                            res.passed, res.failed, res.collection_error, r_before, r_after)
-        msg = f"{len(res.passed)} passed, {len(res.failed)} failed"
+        v = _post_check(state, res, r_before, r_after)
+        msg = res.counts()
         if v.ok:
             return {"after": res.to_dict(), "pending_outcome": "",
                     "log": [_ev("apply_and_test", f"All checks pass ({msg})", passed=len(res.passed), failed=len(res.failed))]}
@@ -321,14 +330,17 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             details += f"\nFirst failure: {f0.nodeid}\n{f0.exc_type}: {f0.message}\n{f0.longrepr[-1200:]}"
         elif res.collection_error:
             details += "\n" + res.collection_error[-1200:]
-        out = _fail(v.reasons[0][:160], details, len(res.failed) if not res.collection_error else -1,
+        elif not res.complete and res.raw_tail:
+            details += "\n" + res.raw_tail[-1200:]
+        out = _fail(v.reasons[0][:160], details, len(res.failed) if res.complete else -1,
                     [f.signature for f in res.failures])
-        out["pending_targets_ok"] = all(t in res.passed for t in state["targets"])
-        fixed_now = [t for t in state["targets"] if t in res.passed]
+        passed = set(res.successful)
+        out["pending_targets_ok"] = res.complete and all(t in passed for t in state["targets"])
+        fixed_now = [t for t in state["targets"] if t in passed]
         only_targets_left = all(r.startswith(tuple("0123456789")) and "target test" in r for r in v.reasons)
-        if fixed_now and only_targets_left and not res.collection_error:
+        if fixed_now and only_targets_left and res.complete:
             # partial progress with nothing broken: keep it instead of throwing it away
-            left = [t for t in state["targets"] if t not in res.passed]
+            left = [t for t in state["targets"] if t not in passed]
             out["pending_partial"] = {"fixed": fixed_now, "left": left,
                                       "failures": [f.to_dict() for f in res.failures if f.nodeid in left]}
             out["log"] = [_ev("apply_and_test", f"Partial progress ({msg}): fixed {len(fixed_now)} of "
@@ -413,7 +425,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         res = impact_tool.analyze(sb, full_files, cfg.impact_samples)
         n = state.get("attempt_no", 0) + 1
         attempt = {"number": n, "diff": state["candidate_diff"], "diff_hash": state["candidate_hash"],
-                   "outcome": "passed all checks", "reflection": "", "failing_after": 0, "signatures": []}
+                   "outcome": "passed all checks", "reflection": "",
+                   "failing_after": len(state["after"]["failed"]), "signatures": []}
         summary = "; ".join(f"{r['function']}() changed {r['outputs_changed']} of {r['previously_ok']} working outputs, "
                             f"fixed {r['crashes_fixed']} crashes, added {r['new_crashes']} new"
                             for r in res if r["status"] == "ok") or "no comparable functions"
@@ -493,7 +506,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             out["status"] = "approved"
         elif d == "retry" and decision.get("note"):
             reset_to_clean(_sb(state))
-            out.update({"status": "running", "reviewer_note": decision["note"], "repro": {}, "mutation": {}})
+            out.update({"status": "running", "reviewer_note": decision["note"], "after": {}, "repro": {}, "mutation": {}})
         else:
             out["status"] = "rejected"
         return out

@@ -69,7 +69,7 @@ def run_agent_case(case: Path, llm: BaseLLM, cfg, variant: str) -> dict:
         graph_mod.localize_tool.localize = original_localize
         prompts.reflect = original_reflect_prompt
     status = final.get("status")
-    result = {"approved": "fixed", "fixed": "fixed", "gave_up": "not fixed",
+    result = {"approved": "fixed", "fixed": "fixed", "gave_up": "not fixed", "no_tests": "error",
               "nothing_to_fix": "nothing to fix"}.get(status, status)
     return {"result": result, "attempts": final.get("attempt_no", 0),
             "failing_before": len((final.get("baseline") or {}).get("failed", [])),
@@ -81,6 +81,8 @@ def run_baseline_case(case: Path, llm: BaseLLM, cfg) -> dict:
     """One-shot: show the LLM the failures and all source files, apply its answer, test once."""
     sb = create_sandbox(str(case), cfg.workspace_root, install_deps=False)
     before = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
+    if not before.complete or (not before.failed and not before.all_green):
+        return {"result": "error", "attempts": 0, "note": before.collection_error or before.run_error or "No tests ran."}
     if not before.failed:
         return {"result": "nothing to fix", "attempts": 0, "failing_before": 0}
     files = {str(p.relative_to(sb.repo)): p.read_text() for p in python_files(sb.repo)
@@ -94,7 +96,8 @@ def run_baseline_case(case: Path, llm: BaseLLM, cfg) -> dict:
     diff = current_diff(sb)
     pre = pre_test_check(diff, changed_files(sb), [], diff_hash(diff), 10_000)
     after = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
-    post = post_test_check(before.passed, before.failed, after.passed, after.failed, after.collection_error, 0, 0)
+    post = post_test_check(before.successful, before.failed, after.successful, after.failed, after.collection_error, 0, 0,
+                           run_error=after.run_error or ("pytest timed out." if after.timed_out else ""))
     ok = pre.ok and post.ok
     return {"result": "fixed" if ok else "not fixed", "attempts": 1, "failing_before": len(before.failed),
             "failing_after": len(after.failed), "note": "; ".join(pre.reasons + post.reasons)[:150]}

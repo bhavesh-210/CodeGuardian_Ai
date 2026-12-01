@@ -26,7 +26,11 @@ def score_confidence(state: dict) -> tuple[str, list[str]]:
     a, r = diff_stats(source_only(state.get("candidate_diff", "")))
     files = [f for f in state.get("candidate_files", []) if not is_test_file(f)]
 
-    reasons.append("Full test suite green, no regressions, no new lint errors.")
+    after = TestResult.from_dict(state.get("after") or {})
+    reasons.append(f"Full suite completed ({after.counts()}) with no new test failures or lint errors.")
+    if after.failed:
+        downgrades += 1
+        reasons.append("Previously identified flaky tests still failed during verification.")
     if attempts == 1:
         reasons.append("Fixed on the first attempt.")
     elif attempts >= 3:

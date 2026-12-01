@@ -88,3 +88,37 @@ def test_runner_records_outer_timeout_and_invalid_report(tmp_path):
     (sandbox.repo / "test_cases.py").write_text("def test_pass(): pass\n")
     result = run_tests(sandbox)
     assert not result.complete and "Could not read pytest's report" in result.run_error
+
+
+@pytest.mark.parametrize(("extra_files", "rejection"), [
+    ({"test_newly_enabled.py": """\
+import pytest
+from flags import enabled
+
+@pytest.mark.skipif(not enabled, reason="disabled")
+def test_feature(): assert False
+"""}, "new test failure"),
+    ({"conftest.py": """\
+from flags import enabled
+
+def pytest_sessionfinish(session, exitstatus):
+    if enabled:
+        session.exitstatus = 2
+"""}, "Test run did not complete"),
+])
+def test_graph_rejects_patch_without_a_clean_full_run(tmp_path, extra_files, rejection):
+    project = _project(tmp_path, {
+        "flags.py": "enabled = False\n",
+        "test_target.py": "from flags import enabled\ndef test_target(): assert enabled\n",
+        **extra_files,
+    })
+    patch = "FILE: flags.py\n<<<<<<< SEARCH\nenabled = False\n=======\nenabled = True\n>>>>>>> REPLACE"
+    cfg = Settings(workspace_root=str(tmp_path / "runs"), candidates=1, flaky_reruns=0,
+                   probes=False, max_attempts=1, hard_max_attempts=1)
+    graph = build_graph(ScriptedLLM({"fix": [patch]}), cfg, auto_approve=True, install_deps=False)
+    state = graph.invoke({"source": str(project)}, {"configurable": {"thread_id": "verify"}})
+
+    assert state["status"] == "gave_up"
+    assert rejection in state["attempts"][0]["details"]
+    assert not state.get("pr")
+    assert not state.get("checkpoints")
