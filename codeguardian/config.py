@@ -25,14 +25,25 @@ def _bool(name: str, default: bool) -> bool:
     return default if v is None else v.strip().lower() in ("1", "true", "yes", "on")
 
 
+# Free models that have been retired, and what replaced them. Older .env files still name them.
+RETIRED_MODELS = {"gemini-2.5-flash": "gemini-3.8-flash", "gemini-2.5-pro": "gemini-3.8-flash",
+                  "gemini-2.0-flash": "gemini-3.8-flash", "gemini-1.5-flash": "gemini-3.8-flash",
+                  "llama-3.3-70b-versatile": "openai/gpt-oss-120b", "llama-3.1-8b-instant": "openai/gpt-oss-120b"}
+
+
+def _model(name: str, default: str) -> str:
+    value = os.environ.get(name, "").strip() or default
+    return RETIRED_MODELS.get(value, value)
+
+
 @dataclass
 class Settings:
     # LLM providers (both free tiers, both OpenAI-compatible)
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
-    gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"))
+    gemini_model: str = field(default_factory=lambda: _model("GEMINI_MODEL", "gemini-3.8-flash"))
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     groq_api_key: str = field(default_factory=lambda: os.environ.get("GROQ_API_KEY", ""))
-    groq_model: str = field(default_factory=lambda: os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile"))
+    groq_model: str = field(default_factory=lambda: _model("GROQ_MODEL", "openai/gpt-oss-120b"))
     groq_base_url: str = "https://api.groq.com/openai/v1"
     # Ollama: a model running on your own computer (free, no key, no daily limit)
     ollama_model: str = field(default_factory=lambda: os.environ.get("OLLAMA_MODEL", ""))

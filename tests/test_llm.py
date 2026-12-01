@@ -47,3 +47,34 @@ def test_falls_back_to_groq_when_gemini_fails():
     assert llm.complete("fix", "sys", "user") == "from groq"
     assert llm.usage.by_provider == {"groq": 1}
     assert llm.usage.prompt_tokens == 10
+
+
+def test_retired_models_in_old_env_files_are_replaced(monkeypatch):
+    from codeguardian.config import Settings
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-flash")
+    monkeypatch.setenv("GROQ_MODEL", "llama-3.3-70b-versatile")
+    s = Settings()
+    assert s.gemini_model == "gemini-3.8-flash" and s.groq_model == "openai/gpt-oss-120b"
+
+
+def test_gemini_3_requests_carry_no_temperature():
+    from types import SimpleNamespace
+
+    from codeguardian.config import Settings
+    from codeguardian.llm import OpenAICompatLLM
+    sent = []
+
+    class Client:
+        class chat:
+            class completions:
+                @staticmethod
+                def create(**kw):
+                    sent.append(kw)
+                    return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content="ok"))])
+
+    llm = OpenAICompatLLM(Settings(gemini_api_key="g", groq_api_key="", ollama_model=""))
+    llm.providers = [("gemini", Client, "gemini-3.8-flash"), ("groq", Client, "openai/gpt-oss-120b")]
+    assert llm.complete("x", "s", "u", 0.7) == "ok" and "temperature" not in sent[0]
+    llm.providers = llm.providers[1:]
+    llm.complete("x", "s", "u", 0.7)
+    assert sent[1]["temperature"] == 0.7

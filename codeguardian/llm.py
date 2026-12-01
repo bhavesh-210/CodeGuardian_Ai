@@ -92,10 +92,12 @@ class OpenAICompatLLM(BaseLLM):
             for attempt in range(self.retries + 1):
                 t0 = time.time()
                 try:
-                    resp = client.chat.completions.create(
-                        model=model, temperature=temperature,
-                        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-                    )
+                    args = {"model": model,
+                            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+                    # Gemini 3 models reject sampling parameters; they choose their own
+                    if not model.startswith("gemini-3"):
+                        args["temperature"] = temperature
+                    resp = client.chat.completions.create(**args)
                     self.usage.calls += 1
                     self.usage.seconds += time.time() - t0
                     if resp.usage:
