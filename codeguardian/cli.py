@@ -16,7 +16,7 @@ from langgraph.types import Command
 
 from .agent.graph import build_graph
 from .config import Settings, settings
-from .llm import LLMError, get_llm
+from .llm import LLMError, ScriptedLLM, get_llm
 
 
 def print_event(node: str, update: dict) -> None:
@@ -27,8 +27,9 @@ def print_event(node: str, update: dict) -> None:
 
 
 def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool = True, interactive: bool = True,
-              issue: str = "", cfg: Settings | None = None) -> dict:
-    graph = build_graph(llm, cfg or settings, auto_approve=auto_approve, install_deps=install_deps)
+              issue: str = "", cfg: Settings | None = None, *, test_only: bool = False) -> dict:
+    graph = build_graph(llm, cfg or settings, auto_approve=auto_approve, install_deps=install_deps,
+                        test_only=test_only)
     config = {"configurable": {"thread_id": uuid.uuid4().hex}, "recursion_limit": 100}
     payload = {"source": source}
     if issue:
@@ -64,7 +65,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="CodeGuardian AI - autonomous Python debugging agent")
     ap.add_argument("source", help="local project folder or GitHub URL")
     ap.add_argument("--auto-approve", action="store_true", help="skip the human approval step")
-    ap.add_argument("--no-install", action="store_true", help="do not pip install the project's requirements")
+    ap.add_argument("--test-only", action="store_true", help="run the test suite without a model or repairs")
+    ap.add_argument("--no-install", action="store_true", help="do not install the project's Python dependencies")
     ap.add_argument("--issue", default="", help="bug report text; used to write a failing test when none fails yet")
     ap.add_argument("--issue-file", help="read the bug report from a file")
     ap.add_argument("--candidates", type=int, help="candidate fixes per attempt (best-of-N)")
@@ -80,9 +82,15 @@ def main(argv=None) -> int:
         cfg = replace(cfg, docker_image=args.docker)
     if args.fast:
         cfg = replace(cfg, probes=False, mutation=False, repro_tests=False, candidates=1)
-    issue = Path(args.issue_file).read_text() if args.issue_file else args.issue
+    issue = args.issue
+    if args.test_only:
+        issue = ""
+    elif args.issue_file:
+        issue = Path(args.issue_file).read_text()
     try:
-        if args.demo:
+        if args.test_only:
+            llm = ScriptedLLM({})
+        elif args.demo:
             from .demo import make_demo_llm
             llm = make_demo_llm()
         else:
@@ -90,13 +98,22 @@ def main(argv=None) -> int:
     except LLMError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    final = run_agent(args.source, llm, args.auto_approve, not args.no_install, issue=issue, cfg=cfg)
-    print(f"\nStatus: {final.get('status')}   Report: {final.get('report_path')}")
-    if final.get("status") == "error" and final.get("stop_reason"):
+    final = run_agent(args.source, llm, args.auto_approve, not args.no_install, issue=issue, cfg=cfg,
+                      test_only=args.test_only)
+    status = final.get("status")
+    print(f"\nStatus: {status}   Report: {final.get('report_path')}")
+    if final.get("stop_reason") and (status == "error" or (args.test_only and status in ("gave_up", "no_tests"))):
         print(final["stop_reason"], file=sys.stderr)
     if final.get("pr"):
         print(f"PR / patch: {final['pr']}")
-    return 0 if final.get("status") in ("fixed", "approved", "nothing_to_fix") else 1
+    if args.test_only:
+        if status == "tests_passed":
+            return 0
+        if status == "no_tests":
+            return 5
+        exit_code = (final.get("baseline") or {}).get("exit_code")
+        return exit_code if exit_code in (1, 2, 3, 4, 5) else 1
+    return 0 if status in ("fixed", "approved", "nothing_to_fix") else 1
 
 
 if __name__ == "__main__":

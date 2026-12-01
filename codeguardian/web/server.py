@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from ..agent.graph import build_graph
 from ..config import Settings, settings as default_settings
-from ..llm import BaseLLM, LLMError, get_llm
+from ..llm import BaseLLM, LLMError, ScriptedLLM, get_llm
 from .summary import summarize
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +62,7 @@ class StartRun(BaseModel):
     source: str
     issue: str = ""
     demo: bool = False
+    test_only: bool = False
     settings: RunSettings = RunSettings()
 
 
@@ -73,33 +74,42 @@ class Review(BaseModel):
 class Run:
     """One agent run, executed in a background thread so the page can poll it."""
 
-    def __init__(self, source: str, issue: str, llm: BaseLLM, cfg: Settings, install_deps: bool, demo: bool):
+    def __init__(self, source: str, issue: str, llm: BaseLLM, cfg: Settings, install_deps: bool, demo: bool,
+                 *, test_only: bool = False):
         self.id = uuid.uuid4().hex[:10]
         self.source, self.issue, self.llm, self.demo = source, issue, llm, demo
-        self.graph = build_graph(llm, cfg, install_deps=install_deps)
+        self.test_only = test_only
+        self.graph = build_graph(llm, cfg, install_deps=install_deps, test_only=test_only)
         self.config = {"configurable": {"thread_id": self.id}, "recursion_limit": 100}
         self.events: list[dict] = []
+        self.snapshot: dict = {}
         self.waiting = False
-        self.busy = False
+        self.busy = True
         self.error = ""
         self.lock = threading.Lock()
 
     def _drive(self, payload) -> None:
-        self.busy, self.waiting = True, False
+        interrupted = False
         try:
-            for chunk in self.graph.stream(payload, self.config, stream_mode="updates"):
-                for node, update in chunk.items():
-                    if node == "__interrupt__":
-                        self.waiting = True
+            for mode, chunk in self.graph.stream(payload, self.config, stream_mode=["values", "updates"]):
+                with self.lock:
+                    if mode == "values":
+                        self.snapshot = chunk
                         continue
-                    for ev in (update or {}).get("log", []):
-                        with self.lock:
+                    for node, update in chunk.items():
+                        if node == "__interrupt__":
+                            interrupted = True
+                            continue
+                        for ev in (update or {}).get("log", []):
                             self.events.append({"node": node, **ev})
         except Exception as e:  # noqa: BLE001 - surfaced in the UI
-            self.error = f"{type(e).__name__}: {e}"
-            self.trace = traceback.format_exc()
+            with self.lock:
+                self.error = f"{type(e).__name__}: {e}"
+                self.trace = traceback.format_exc()
         finally:
-            self.busy = False
+            with self.lock:
+                self.busy = False
+                self.waiting = interrupted and not self.error
 
     def start(self) -> None:
         payload = {"source": self.source}
@@ -111,7 +121,8 @@ class Run:
         threading.Thread(target=self._drive, args=(Command(resume=decision),), daemon=True).start()
 
     def state(self) -> dict:
-        return self.graph.get_state(self.config).values or {}
+        with self.lock:
+            return self.snapshot
 
 
 RUNS: dict[str, Run] = {}
@@ -159,16 +170,19 @@ def start_run(req: StartRun) -> dict:
     cfg = replace(default_settings, **overrides)
     if s.max_attempts:
         cfg = replace(cfg, hard_max_attempts=s.max_attempts + 1)
+    demo = req.demo and not req.test_only
     try:
-        if req.demo:
+        if req.test_only:
+            llm = ScriptedLLM({})
+        elif demo:
             from ..demo import make_demo_llm
             llm = make_demo_llm()
         else:
             llm = get_llm(cfg)
     except LLMError:
-        raise HTTPException(400, "No model is set up. Add GEMINI_API_KEY, GROQ_API_KEY or OLLAMA_MODEL to the .env "
-                                 "file and restart, or run the shop example with the offline demo.") from None
-    run = Run(src, req.issue.strip(), llm, cfg, s.install_deps, req.demo)
+        raise HTTPException(400, "No model is set up. Use Run tests only, run the offline shop example, or configure "
+                                 "GEMINI_API_KEY, GROQ_API_KEY or OLLAMA_MODEL and restart.") from None
+    run = Run(src, req.issue.strip(), llm, cfg, s.install_deps, demo, test_only=req.test_only)
     RUNS[run.id] = run
     run.start()
     return {"id": run.id}
@@ -187,21 +201,24 @@ def poll(run_id: str, since: int = 0) -> dict:
     with run.lock:
         events = run.events[since:]
         total = len(run.events)
+        snapshot = run.snapshot
+        busy, waiting, error = run.busy, run.waiting, run.error
     return {"events": events, "next": total,
-            "summary": summarize(run.state(), busy=run.busy, waiting=run.waiting, error=run.error,
-                                 usage=run.llm.usage.to_dict(), demo=run.demo, source=run.source)}
+            "summary": summarize(snapshot, busy=busy, waiting=waiting, error=error,
+                                 usage=run.llm.usage.to_dict(), demo=run.demo, source=run.source, test_only=run.test_only)}
 
 
 @app.post("/api/runs/{run_id}/review")
 def review(run_id: str, body: Review) -> dict:
     run = _get(run_id)
-    if not run.waiting or run.busy:
-        raise HTTPException(409, "This run is not waiting for a review.")
-    if body.decision not in ("approve", "reject", "retry"):
-        raise HTTPException(400, "Decision must be approve, reject or retry.")
-    if body.decision == "retry" and not body.note.strip():
-        raise HTTPException(400, "Write a note so the agent knows what to change.")
-    run.waiting = False
+    with run.lock:
+        if not run.waiting or run.busy:
+            raise HTTPException(409, "This run is not waiting for a review.")
+        if body.decision not in ("approve", "reject", "retry"):
+            raise HTTPException(400, "Decision must be approve, reject or retry.")
+        if body.decision == "retry" and not body.note.strip():
+            raise HTTPException(400, "Write a note so the agent knows what to change.")
+        run.waiting, run.busy = False, True
     run.resume({"decision": body.decision, "note": body.note.strip()})
     return {"ok": True}
 

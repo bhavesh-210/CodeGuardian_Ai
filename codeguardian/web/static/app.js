@@ -169,21 +169,22 @@ function showFormError(msg, offerDemo) {
   });
 }
 
-async function startRun({ demo } = {}) {
+async function startRun({ demo, testOnly = false } = {}) {
   $("formError").hidden = true;
   const source = $("source").value.trim();
   const isShop = CONFIG && source === CONFIG.examples[0].path;
-  const useDemo = demo ?? ($("optDemo").checked && isShop);
-  $("startBtn").disabled = true;
+  const useDemo = !testOnly && (demo ?? ($("optDemo").checked && isShop));
+  $("startBtn").disabled = $("testOnlyBtn").disabled = true;
   try {
     const res = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source, issue: $("issue").value, demo: useDemo, settings: readSettings() }) });
+      body: JSON.stringify({ source, issue: testOnly ? "" : $("issue").value, demo: useDemo,
+        test_only: testOnly, settings: readSettings() }) });
     const data = await res.json();
     if (!res.ok) { showFormError(data.detail || "Could not start the run.", /No model/.test(data.detail || "")); return; }
     openRun(data.id, source);
   } catch {
     showFormError("Can't reach the CodeGuardian server. Is it still running in Terminal?");
-  } finally { $("startBtn").disabled = false; }
+  } finally { $("startBtn").disabled = $("testOnlyBtn").disabled = false; }
 }
 
 /* ================= run view ================= */
@@ -193,8 +194,8 @@ function openRun(id, source) {
   location.hash = `run=${id}`;
   $("home").hidden = true; $("run").hidden = false;
   $("feed").innerHTML = ""; $("benchGrid").innerHTML = ""; $("note").value = ""; $("proof").innerHTML = "";
-  delete $("diffBox").dataset.autoOpened; delete $("diffBox").dataset.diff;
   delete $("proof").dataset.key;
+  delete $("diffBox").dataset.autoOpened; delete $("diffBox").dataset.diff;
   setTitle(source);
   window.scrollTo({ top: 0 });
   poll();
@@ -224,7 +225,8 @@ async function poll() {
     data.events.forEach(addEvent);
     render(data.summary);
     const s = data.summary;
-    const finished = !s.busy && !s.waiting && ["approved", "rejected", "gave_up", "nothing_to_fix", "no_tests", "error"].includes(s.status);
+    const finished = !s.busy && !s.waiting &&
+      ["approved", "rejected", "gave_up", "nothing_to_fix", "no_tests", "tests_passed", "tests_failed", "error"].includes(s.status);
     if (!finished) current.timer = setTimeout(poll, s.waiting ? 1500 : 650);
   } catch { current.timer = setTimeout(poll, 2000); }
 }
@@ -233,8 +235,6 @@ async function poll() {
 function renderBench(s) {
   const grid = $("benchGrid");
   const tests = s.tests || [];
-  if (!tests.length) {
-    $("benchCount").textContent = s.status === "no_tests" ? "No tests collected" :
   const names = new Set(tests.map((t) => t.name));
   for (const cell of grid.querySelectorAll("[data-name]")) {
     if (!names.has(cell.dataset.name)) {
@@ -242,6 +242,8 @@ function renderBench(s) {
       cell.remove();
     }
   }
+  if (!tests.length) {
+    $("benchCount").textContent = s.status === "no_tests" ? "No tests collected" :
       ["gave_up", "error"].includes(s.status) ? "The tests couldn't complete" : "Running the tests…";
     if (!grid.children.length) grid.innerHTML = Array.from({ length: 8 }, () => '<li class="cell unknown"></li>').join("");
     return;
@@ -281,10 +283,10 @@ function renderBench(s) {
     const count = now.filter((x) => x === outcome).length;
     if (count) text += `, ${count} ${outcome}`;
   }
-  $("benchCount").textContent = text;
-}
   const notRun = now.filter((x) => x === "not_run").length;
   if (notRun) text += `, ${notRun} not run`;
+  $("benchCount").textContent = text;
+}
 
 // "test_bulk_discount_at_threshold[3-0.1]" -> "bulk discount at threshold [3-0.1]"
 function readable(name) {
@@ -396,13 +398,18 @@ function render(s) {
     tone = s.failing_before ? "" : "pass"; kicker = "Inspection complete"; title = "Nothing to fix"; sub = s.stop_reason;
   }
   else if (s.status === "no_tests") { kicker = "Inspection complete"; title = "No test verdict"; sub = s.stop_reason; }
+  else if (s.status === "tests_passed" || s.status === "tests_failed") {
+    const pass = s.status === "tests_passed";
+    tone = pass ? "pass" : "fail"; kicker = "Test run complete"; title = pass ? "Tests passed" : "Tests failed";
+    sub = s.stop_reason;
+  }
   tag.dataset.tone = tone;
   if (run.lastStatus !== s.status) { run.lastStatus = s.status; document.querySelector(".tag-wrap").scrollTop = 0; }
   $("verdictKicker").innerHTML = kicker;
   $("verdictTitle").textContent = title;
   $("verdictSub").textContent = sub;
 
-  const hasScore = s.failing_before !== null && s.failing_before !== undefined;
+  const hasScore = !s.test_only && s.failing_before !== null && s.failing_before !== undefined;
   $("score").hidden = !hasScore;
   if (hasScore) {
     $("scoreBefore").textContent = s.failing_before;
@@ -472,6 +479,7 @@ async function decide(decision) {
 
 /* ================= wire up ================= */
 $("runForm").addEventListener("submit", (e) => { e.preventDefault(); startRun(); });
+$("testOnlyBtn").addEventListener("click", () => startRun({ testOnly: true }));
 $("newRunBtn").addEventListener("click", goHome);
 $("settingsBtn").addEventListener("click", () => $("settings").showModal());
 $("modelPill").addEventListener("click", () => $("settings").showModal());

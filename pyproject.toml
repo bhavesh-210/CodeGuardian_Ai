@@ -17,16 +17,24 @@ dependencies = [
 
 [project.optional-dependencies]
 eval = ["matplotlib>=3.8"]
+test = ["httpx>=0.27"]
 
 [project.scripts]
 codeguardian = "codeguardian.cli:main"
 codeguardian-web = "codeguardian.web.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["codeguardian*"]
+include = [
+    "codeguardian*",
+    "examples.shop", "examples.shop.shop", "examples.shop.tests",
+    "examples.issue_demo", "examples.issue_demo.tests",
+    "examples.conflicting_tests", "examples.conflicting_tests.tests",
+    "examples.unsolvable_missing_dep", "examples.unsolvable_missing_dep.tests",
+]
 
 [tool.setuptools.package-data]
 codeguardian = ["web/static/*", "web/static/fonts/*"]
+"examples.issue_demo" = ["ISSUE.md"]
 
 [tool.ruff]
 line-length = 120

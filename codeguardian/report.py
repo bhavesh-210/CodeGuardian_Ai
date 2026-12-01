@@ -112,7 +112,7 @@ def build_report(state: dict, usage: dict) -> str:
     base = state.get("baseline", {}) or {}
     after = state.get("after", {}) or {}
     title = {"fixed": "Bug fixed", "gave_up": "Could not fix the bug", "nothing_to_fix": "Nothing to fix",
-             "no_tests": "No passing or failing tests",
+             "no_tests": "No passing or failing tests", "tests_passed": "Tests passed", "tests_failed": "Tests failed",
              "error": "Run failed"}.get(status, status)
     lines = [f"# CodeGuardian report: {title}", ""]
     lines.append(f"**Project:** `{state.get('source', '')}`  ")
@@ -133,6 +133,10 @@ def build_report(state: dict, usage: dict) -> str:
     if after:
         lines.append(f"After: {TestResult.from_dict(after).counts()}.")
     lines += ["", "Tests that were failing (targets):", _fmt_tests(state.get("targets", [])), ""]
+    if status == "tests_failed":
+        for failure in base.get("failures", []):
+            details = failure.get("longrepr") or f"{failure['exc_type']}: {failure['message']}"
+            lines += [f"#### `{failure['nodeid']}` ({failure['phase']})", "", "~~~text", details, "~~~", ""]
     if state.get("flaky"):
         lines += ["Flaky tests (left out of the repair, pass rate shown):"]
         lines += [f"- `{k}`: passed {v:.0%} of runs" for k, v in state["flaky"].items()]
@@ -194,12 +198,12 @@ def build_report(state: dict, usage: dict) -> str:
             lines += ["## Test strength (mutation testing)", "",
                       f"The test suite caught {mut['killed']} of {mut['total']} small deliberate bugs placed in the "
                       "fixed lines."]
+            if mut.get("inconclusive"):
+                lines.append(f"Mutants with inconclusive results: {len(mut['inconclusive'])}.")
             if mut["survivors"]:
                 lines.append("Mutants the tests did NOT catch (consider adding tests for these):")
                 lines += [f"- {m['file']}:{m['line']} {m['mutation']}" for m in mut["survivors"]]
             lines.append("")
-            if mut.get("inconclusive"):
-                lines.append(f"Mutants with inconclusive results: {len(mut['inconclusive'])}.")
         lines += ["## Why this confidence level", ""] + [f"- {r}" for r in state.get("confidence_reasons", [])] + [""]
 
     failed_attempts = [a for a in state.get("attempts", []) if a.get("outcome") != "passed all checks"]

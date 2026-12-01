@@ -75,7 +75,7 @@ def _post_check(state: AgentState, res: TestResult, ruff_before: int = 0, ruff_a
 
 
 def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = False,
-                install_deps: bool = True, checkpointer=None):
+                install_deps: bool = True, checkpointer=None, *, test_only: bool = False):
     cfg = cfg or default_settings
 
     # ================================================================ intake
@@ -106,6 +106,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             return {"baseline": res.to_dict(), "status": "gave_up", "targets": [],
                     "stop_reason": f"{res.run_error or 'The test run was interrupted.'}{details}",
                     "log": log + [_ev("run_tests", res.run_error or "Test run interrupted")]}
+        if test_only and (res.failed or res.all_green):
+            return {"baseline": res.to_dict(), "status": "tests_failed" if res.failed else "tests_passed",
+                    "targets": res.failed, "stop_reason": res.counts() + ".", "log": log}
         # a test that hangs until the timeout is a deterministic bug (e.g. an infinite loop): no need to re-run it
         hung = {f.nodeid for f in res.failures if "Timeout" in f.message or "Timeout" in f.exc_type}
         flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns,
@@ -115,7 +118,7 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         targets = [t for t in res.failed if t not in flaky]
         failures = [f.to_dict() for f in res.failures if f.nodeid in targets]
         if not targets:
-            if state.get("issue") and not state.get("issue_test"):
+            if not test_only and state.get("issue") and not state.get("issue_test"):
                 return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
                         "log": log + [_ev("run_tests", "No failing test yet; writing one from the issue text")]}
             if res.failed:
@@ -137,10 +140,10 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                    if not is_test_file(str(p.relative_to(sb.repo))) and p.stat().st_size < 30_000}
         tests = {str(p.relative_to(sb.repo)): p.read_text() for p in python_files(sb.repo)
                  if is_test_file(str(p.relative_to(sb.repo))) and p.name != "conftest.py"}
+        base = TestResult.from_dict(state["baseline"])
         try:
             answer = llm.complete("issue_test", prompts.SYSTEM, prompts.issue_test(state["issue"], sources, tests))
             result = repro_tool.add_issue_test(sb, repro_tool.extract_test_code(answer),
-        base = TestResult.from_dict(state["baseline"])
                                                f"test_issue_{sb.run_id}.py", cfg.test_timeout, cfg.suite_timeout,
                                                preferred_tests=base.successful + base.skipped + base.xfailed)
         except LLMError as e:

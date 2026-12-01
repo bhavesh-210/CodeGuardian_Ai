@@ -82,7 +82,7 @@ def stages(state: dict, busy: bool, waiting: bool, error: str = "") -> list[dict
         elif i == current:
             if busy or waiting:
                 st = "active"
-            elif status in ("gave_up", "error", "no_tests") or error:
+            elif status in ("gave_up", "error", "no_tests", "tests_failed") or error:
                 st = "failed"
             else:
                 st = "done"
@@ -123,15 +123,19 @@ def tests(state: dict) -> list[dict]:
             for name in dict.fromkeys([*before, *now])]
 
 
-def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, demo: bool, source: str) -> dict:
+def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, demo: bool, source: str,
+              *, test_only: bool = False) -> dict:
     status = state.get("status") or ("running" if busy else "starting")
     if error:
         status = "error"
     base, after = state.get("baseline") or {}, state.get("after") or {}
     show_fix = status in ("fixed", "approved", "rejected")
+    progress = stages(state, busy, waiting, error)
+    if test_only:
+        progress = [{**progress[0], "label": "Test"}]
     return {
         "status": status, "busy": busy, "waiting": waiting, "error": error, "demo": demo, "source": source,
-        "stages": stages(state, busy, waiting, error),
+        "test_only": test_only, "stages": progress,
         "tests": tests(state),
         "failing_before": len(base.get("failed", [])) if base and (base.get("passed") or base.get("failed")) else None,
         "failing_after": len(after.get("failed", [])) if after else None,

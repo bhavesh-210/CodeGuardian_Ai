@@ -1,9 +1,11 @@
 """Web API: start a run, follow it, review it, download the results (offline demo model)."""
 import time
 from pathlib import Path
+from threading import Event, Thread
 
 from fastapi.testclient import TestClient
 
+from codeguardian.llm import ScriptedLLM
 from codeguardian.web import server
 from codeguardian.web.summary import explain_stop
 
@@ -12,15 +14,22 @@ SHOP = str(Path(__file__).resolve().parents[1] / "examples" / "shop")
 
 
 def _wait(run_id, until, timeout=180):
-    since, events, end = 0, [], time.time() + timeout
-    while time.time() < end:
-        data = client.get(f"/api/runs/{run_id}", params={"since": since}).json()
+    since, events, summary, end = 0, [], {}, time.monotonic() + timeout
+    while time.monotonic() < end:
+        response = client.get(f"/api/runs/{run_id}", params={"since": since})
+        response.raise_for_status()
+        data = response.json()
         since = data["next"]
         events += data["events"]
-        if until(data["summary"]):
-            return data["summary"], events
+        summary = data["summary"]
+        if until(summary):
+            return summary, events
+        if not summary["busy"] and summary["status"] not in ("starting", "running"):
+            break
         time.sleep(0.2)
-    raise AssertionError("run did not finish in time")
+    recent = [(event["node"], event["msg"]) for event in events[-8:]]
+    raise AssertionError(f"Run did not reach the expected state: {summary.get('status')}, "
+                         f"error={summary.get('error')!r}, stop={summary.get('stop_reason')!r}, events={recent}")
 
 
 def test_config_lists_examples_and_providers():
@@ -64,6 +73,52 @@ def test_bad_input_is_explained():
     assert "Folder not found" in client.post("/api/runs", json={"source": "/no/such/dir"}).json()["detail"]
     assert "Enter a project" in client.post("/api/runs", json={"source": "  "}).json()["detail"]
     assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_tests_only_shows_failures_without_initializing_a_model(tmp_path, monkeypatch):
+    def unexpected_model(config):
+        raise AssertionError("test-only mode must not initialize a model")
+
+    monkeypatch.setattr(server, "get_llm", unexpected_model)
+    monkeypatch.setattr(server, "default_settings", server.Settings(workspace_root=str(tmp_path)))
+    response = client.post("/api/runs", json={"source": SHOP, "test_only": True})
+    assert response.status_code == 200
+    run_id = response.json()["id"]
+    summary, events = _wait(run_id, lambda s: not s["busy"] and s["has_report"])
+
+    assert summary["test_only"] and not summary["waiting"]
+    assert summary["status"] == "tests_failed" and summary["failing_before"] == 4
+    assert summary["usage"]["calls"] == 0
+    assert {e["node"] for e in events} == {"setup", "run_tests", "report"}
+    assert summary["total_tests"] == len(summary["tests"]) == 9
+    assert "AssertionError" in client.get(f"/api/runs/{run_id}/report").text
+    assert client.get(f"/api/runs/{run_id}/patch").status_code == 404
+
+
+def test_review_ready_only_after_the_background_stream_finishes(monkeypatch):
+    interrupt_seen, finish = Event(), Event()
+
+    class PausingGraph:
+        def stream(self, *args, **kwargs):
+            yield "values", {"status": "fixed", "report": "Ready"}
+            yield "updates", {"__interrupt__": ()}
+            interrupt_seen.set()
+            assert finish.wait(5)
+
+    monkeypatch.setattr(server, "build_graph", lambda *args, **kwargs: PausingGraph())
+    run = server.Run(SHOP, "", ScriptedLLM({}), server.Settings(), False, False)
+    monkeypatch.setitem(server.RUNS, run.id, run)
+    worker = Thread(target=run._drive, args=({},))
+    worker.start()
+    try:
+        assert interrupt_seen.wait(5)
+        in_flight = server.poll(run.id)["summary"]
+        assert in_flight["busy"] and not in_flight["waiting"]
+    finally:
+        finish.set()
+        worker.join(5)
+    paused = server.poll(run.id)["summary"]
+    assert not paused["busy"] and paused["waiting"] and paused["has_report"]
 
 
 def test_stop_reason_is_made_readable():
