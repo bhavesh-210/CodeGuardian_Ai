@@ -1,7 +1,8 @@
 # CodeGuardian AI
 
-An autonomous agent that takes a Python project with failing tests (or just a bug report), finds the
-bug, fixes it, **proves** the fix, and opens a Pull Request for a human to approve.
+An autonomous agent that takes a Python project with failing tests (or just a bug report), **finds the
+bugs and tells you where they are** (file, line, cause, evidence), fixes the ones you pick, **proves** the
+fix, and opens a Pull Request for a human to approve.
 
 Team **Loop De Loop** (Prateek Gupta, Bhavesh Sharma), Agentic AI course, Newton School of Technology.
 
@@ -10,6 +11,7 @@ setup → run_tests ──(no failing test + bug report)──► write_issue_te
             │◄──────────────────────────────────────────────────────────┘
             ▼
         localize (Ochiai + git bisect) → hypothesize → investigate (sandbox probes)
+            → diagnose (bug list: file, line, cause) → choose_bugs (you pick, or stop: no code changed)
             → generate_candidates ══Send══► evaluate_candidate × N (parallel git worktrees)
             → select_candidate → validate_patch (guardrails) → apply_and_test
                                       ▲                            │ fail          │ pass
@@ -28,7 +30,8 @@ setup → run_tests ──(no failing test + bug report)──► write_issue_te
 | Retries | Free-form | Reflection notes, **no-repeat patch hash**, adaptive budget |
 | After tests pass | Done | **Impact analysis** (old vs new function on hundreds of inputs), **mutation check** of test strength, **regression test** proven to fail-before / pass-after |
 | Flaky tests | Often "fixed" | **Detected and reported**, never patched |
-| Cost | Paid models | Free tiers: Gemini, with Groq as automatic fallback |
+| Before changing code | Starts editing | **Scan first**: lists each bug with file, line and evidence, you choose what to fix |
+| Cost | Paid models | Free tiers: Gemini 3.8 Flash, with Groq (gpt-oss-120b) and local Ollama as fallbacks |
 
 ## Quick start
 
@@ -52,7 +55,20 @@ codeguardian https://github.com/you/repo                                      # 
 codeguardian path/to/project --fast                                           # fewer LLM calls (free-tier friendly)
 codeguardian path/to/project --candidates 3 --docker codeguardian-sandbox     # best-of-3, run code in Docker
 codeguardian path/to/project --test-only                                     # run the project's tests without a model
+codeguardian path/to/project --scan                                          # list the bugs, change nothing
+codeguardian path/to/project --tests "tests/unit"                            # big repo: only run these test paths
 ```
+
+**Scan first, fix on approval.** Every run stops after diagnosis with a bug list: for each bug the file
+and line, the faulty code, the cause, the failing tests it explains, and the evidence (traceback, Ochiai
+rank, probe result, commit that introduced it). You pick the bugs to fix (`a`, `1,3`, or `n` to stop);
+the web app shows the same list with checkboxes. Nothing is changed until you choose. `--scan` stops
+there; `--auto-approve` (and the CI bot) fix all of them.
+
+**Large repositories.** When a suite has more than 150 tests (`CG_FOCUS_THRESHOLD`), candidate fixes and
+mutants are screened with the related tests only (the failing tests' files and test files that import a
+changed module), and the full suite runs once on the chosen fix. `--tests` / `CG_TEST_PATHS` limits the
+run to part of the suite.
 
 The CLI pauses before committing: `y` approves, `n` rejects, `r` sends the agent back with your note.
 Use **Run tests only** in the dashboard to inspect test results and download the report without a model.
@@ -70,6 +86,8 @@ Use `--no-install` if the project's dependencies are already available in the cu
 | Fault localization | Ochiai score per line from per-test coverage | `tools/localize.py` |
 | Bug origin finder | `git bisect` with the failing test finds the commit that introduced the bug | `tools/origin.py` |
 | Code inspector | AST symbol map, picks the relevant functions (one hop in the call graph) | `tools/inspector.py` |
+| Bug list (scan first) | Groups failing tests into distinct bugs pinned to file:line; every model claim is checked against the repo | `tools/bugs.py`, `agent/graph.py` |
+| Test selection | Big suites: related tests while searching, full suite on the chosen fix | `tools/selection.py` |
 | Hypotheses + probes | 2–3 root causes, each tested by a probe script in the sandbox (confirmed / rejected) | `agent/graph.py`, `tools/probe.py` |
 | Best-of-N fixes | N candidate fixes tested in parallel worktrees (LangGraph `Send`), best one picked | `agent/graph.py` |
 | Guardrails | No test edits, no skip/xfail, no repeated patch, size limit, hard-coding warning, no regressions, no new lint errors | `tools/guardrails.py` |
@@ -81,7 +99,7 @@ Use `--no-install` if the project's dependencies are already available in the cu
 | Human approval + PR | LangGraph `interrupt`; commit, `.patch`, or GitHub PR | `agent/graph.py`, `tools/github_pr.py` |
 | Web app | Guided flow (pick a project, watch the 5 stages, review the proof), Approve / Reject / Retry | `web/server.py`, `web/static/` |
 | GitHub Action bot | On a failing PR, comments a suggested fix | `ci.py`, `examples/github-action/codeguardian.yml` |
-| Free LLM client | Gemini free tier, Groq fallback, token tracking | `llm.py` |
+| Free LLM client | Gemini 3.8 Flash (free tier), Groq gpt-oss-120b and Ollama fallbacks, token tracking | `llm.py` |
 
 ## Evaluation
 
@@ -93,6 +111,19 @@ python eval/run_eval.py --cases eval/cases/quixbugs --limit 10 --configs full ba
 python eval/run_eval.py --cases eval/cases/faculty --configs full baseline              # faculty set
 python eval/run_eval.py --cases eval/cases/quixbugs --limit 10 \
        --configs full no_localize no_probes single_candidate single_try baseline        # ablations
+```
+
+**Real bugs (BugsInPy).** `eval/bugsinpy.py` turns bugs that were fixed in real open-source projects
+(thefuck, tqdm, ...) into cases: the whole project at the buggy commit, the bug-revealing test, and the
+developers' own fix as ground truth. It keeps only bugs that reproduce on your Python (these 2019–2020
+projects need Python 3.10 or 3.11). For these cases the results also say whether the bug list pointed at
+the file and line the developers fixed.
+
+```bash
+git clone https://github.com/soarsmu/BugsInPy
+python eval/bugsinpy.py --bugsinpy BugsInPy --projects thefuck tqdm --install-deps   # → eval/cases/bugsinpy
+python eval/run_eval.py --cases eval/cases/bugsinpy --configs scan --no-model        # localization only
+python eval/run_eval.py --cases eval/cases/bugsinpy --configs scan full baseline     # with a model
 ```
 
 Each run writes `eval/results/<time>/results.csv`, `summary.md` and `fix_rate.png`. `baseline` is one LLM
