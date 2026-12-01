@@ -190,7 +190,7 @@ def build_report(state: dict, usage: dict) -> str:
                 lines.append(f"Not added: {repro.get('reason', '')}")
             lines.append("")
         mut = state.get("mutation") or {}
-        if mut.get("total"):
+        if mut.get("total") or mut.get("inconclusive"):
             lines += ["## Test strength (mutation testing)", "",
                       f"The test suite caught {mut['killed']} of {mut['total']} small deliberate bugs placed in the "
                       "fixed lines."]
@@ -198,6 +198,8 @@ def build_report(state: dict, usage: dict) -> str:
                 lines.append("Mutants the tests did NOT catch (consider adding tests for these):")
                 lines += [f"- {m['file']}:{m['line']} {m['mutation']}" for m in mut["survivors"]]
             lines.append("")
+            if mut.get("inconclusive"):
+                lines.append(f"Mutants with inconclusive results: {len(mut['inconclusive'])}.")
         lines += ["## Why this confidence level", ""] + [f"- {r}" for r in state.get("confidence_reasons", [])] + [""]
 
     failed_attempts = [a for a in state.get("attempts", []) if a.get("outcome") != "passed all checks"]

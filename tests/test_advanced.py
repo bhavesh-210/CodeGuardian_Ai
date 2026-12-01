@@ -62,6 +62,7 @@ def test_all_features_together(tmp_path):
     # regression test was proven and is part of the fix
     assert final["repro"]["status"] == "added"
     assert any("test_codeguardian_" in f for f in final["candidate_files"])
+    assert set(final["repro"]["tests"]).issubset(final["after"]["passed"])
     # mutation testing ran on the fixed lines
     assert final["mutation"]["total"] > 0
     report = Path(final["report_path"]).read_text()

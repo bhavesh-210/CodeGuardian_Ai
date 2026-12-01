@@ -46,6 +46,8 @@ def test_full_run_review_and_downloads(tmp_path, monkeypatch):
     by_name = {t["short"]: t for t in summary["tests"]}
     assert by_name["test_bulk_discount_at_threshold"] == {**by_name["test_bulk_discount_at_threshold"], "before": "fail", "after": "pass"}
     assert by_name["test_line_price_small"]["before"] == "pass"
+    assert by_name["test_codeguardian_discount_starts_exactly_at_threshold"]["before"] == "new"
+    assert by_name["test_codeguardian_discount_starts_exactly_at_threshold"]["after"] == "pass"
     assert {e["node"] for e in events} >= {"setup", "run_tests", "localize", "select_candidate", "impact"}
     # reviewing with "retry" needs a note
     assert client.post(f"/api/runs/{run_id}/review", json={"decision": "retry"}).status_code == 400

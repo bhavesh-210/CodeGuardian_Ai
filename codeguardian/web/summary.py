@@ -118,7 +118,8 @@ def tests(state: dict) -> list[dict]:
 
     before, now = outcomes(base), outcomes(after)
     return [{"name": name, "short": name.rsplit("::", 1)[-1],
-             "before": "flaky" if name in flaky else before.get(name, "new"), "after": now.get(name)}
+             "before": "flaky" if name in flaky else before.get(name, "new"),
+             "after": now.get(name, "not_run") if after else None}
             for name in dict.fromkeys([*before, *now])]
 
 

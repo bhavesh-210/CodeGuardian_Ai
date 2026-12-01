@@ -194,6 +194,7 @@ function openRun(id, source) {
   $("home").hidden = true; $("run").hidden = false;
   $("feed").innerHTML = ""; $("benchGrid").innerHTML = ""; $("note").value = ""; $("proof").innerHTML = "";
   delete $("diffBox").dataset.autoOpened; delete $("diffBox").dataset.diff;
+  delete $("proof").dataset.key;
   setTitle(source);
   window.scrollTo({ top: 0 });
   poll();
@@ -234,6 +235,13 @@ function renderBench(s) {
   const tests = s.tests || [];
   if (!tests.length) {
     $("benchCount").textContent = s.status === "no_tests" ? "No tests collected" :
+  const names = new Set(tests.map((t) => t.name));
+  for (const cell of grid.querySelectorAll("[data-name]")) {
+    if (!names.has(cell.dataset.name)) {
+      run.cells.delete(cell.dataset.name);
+      cell.remove();
+    }
+  }
       ["gave_up", "error"].includes(s.status) ? "The tests couldn't complete" : "Running the tests…";
     if (!grid.children.length) grid.innerHTML = Array.from({ length: 8 }, () => '<li class="cell unknown"></li>').join("");
     return;
@@ -255,10 +263,10 @@ function renderBench(s) {
       li.className = `cell ${state}${prev && prev !== state && state === "pass" ? " flip" : ""}`;
       run.cells.set(t.name, state);
       li.innerHTML = labeled ? `${{ pass: CHECK, fail: CROSS, new: DASH, flaky: BANG,
-        skipped: DASH, xfailed: DASH, xpassed: BANG }[state] || ""}<span>${esc(readable(t.short))}</span>` : "";
+        skipped: DASH, xfailed: DASH, xpassed: BANG, not_run: DASH }[state] || ""}<span>${esc(readable(t.short))}</span>` : "";
     }
     const word = { pass: "passes", fail: "fails", new: "added by the agent", flaky: "flaky", skipped: "skipped",
-      xfailed: "failed as expected", xpassed: "passed unexpectedly" }[state] || state;
+      xfailed: "failed as expected", xpassed: "passed unexpectedly", not_run: "not run after the fix" }[state] || state;
     li.title = `${t.short}: ${word}${t.after && t.before !== t.after ? ` (was ${t.before === "fail" ? "failing" : t.before})` : ""}`;
     li.setAttribute("aria-label", li.title);
   });
@@ -275,6 +283,8 @@ function renderBench(s) {
   }
   $("benchCount").textContent = text;
 }
+  const notRun = now.filter((x) => x === "not_run").length;
+  if (notRun) text += `, ${notRun} not run`;
 
 // "test_bulk_discount_at_threshold[3-0.1]" -> "bulk discount at threshold [3-0.1]"
 function readable(name) {
@@ -373,7 +383,7 @@ function render(s) {
   const active = s.stages.find((x) => x.state === "active");
   let kicker = "Inspection", title = "", sub = "", tone = "";
   if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error || s.stop_reason; }
-  else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Every check below passed. Look over the change, then decide."; }
+  else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Look over the verification results and the patch."; }
   else if (s.busy || ["running", "starting"].includes(s.status)) {
     kicker = '<span class="spinner" aria-hidden="true"></span> Inspecting';
     title = active ? WORKING[active.key] : "Starting";
@@ -382,7 +392,9 @@ function render(s) {
   } else if (s.status === "approved") { tone = "pass"; kicker = "Passed inspection"; title = "Approved and committed"; sub = "The fix is on its own branch. Download the patch or the report below."; }
   else if (s.status === "rejected") { kicker = "Inspection closed"; title = "Fix rejected"; sub = "Nothing was committed."; }
   else if (s.status === "gave_up") { tone = "fail"; kicker = "Failed inspection"; title = "Couldn't fix this one"; sub = "The agent stopped instead of handing you a weak fix."; }
-  else if (s.status === "nothing_to_fix") { tone = "pass"; kicker = "Passed inspection"; title = "Nothing to fix"; sub = s.stop_reason; }
+  else if (s.status === "nothing_to_fix") {
+    tone = s.failing_before ? "" : "pass"; kicker = "Inspection complete"; title = "Nothing to fix"; sub = s.stop_reason;
+  }
   else if (s.status === "no_tests") { kicker = "Inspection complete"; title = "No test verdict"; sub = s.stop_reason; }
   tag.dataset.tone = tone;
   if (run.lastStatus !== s.status) { run.lastStatus = s.status; document.querySelector(".tag-wrap").scrollTop = 0; }

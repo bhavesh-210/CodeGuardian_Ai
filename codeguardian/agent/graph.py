@@ -108,7 +108,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                     "log": log + [_ev("run_tests", res.run_error or "Test run interrupted")]}
         # a test that hangs until the timeout is a deterministic bug (e.g. an infinite loop): no need to re-run it
         hung = {f.nodeid for f in res.failures if "Timeout" in f.message or "Timeout" in f.exc_type}
-        flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns, cfg.test_timeout)
+        flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns,
+                                        cfg.test_timeout, cfg.suite_timeout)
         if flaky:
             log.append(_ev("run_tests", f"Flaky tests found, left out of the repair: {list(flaky)}", flaky=flaky))
         targets = [t for t in res.failed if t not in flaky]
@@ -139,7 +140,9 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         try:
             answer = llm.complete("issue_test", prompts.SYSTEM, prompts.issue_test(state["issue"], sources, tests))
             result = repro_tool.add_issue_test(sb, repro_tool.extract_test_code(answer),
-                                               f"test_issue_{sb.run_id}.py", cfg.test_timeout)
+        base = TestResult.from_dict(state["baseline"])
+                                               f"test_issue_{sb.run_id}.py", cfg.test_timeout, cfg.suite_timeout,
+                                               preferred_tests=base.successful + base.skipped + base.xfailed)
         except LLMError as e:
             result = {"status": "rejected", "reason": f"LLM error: {e}"}
         if result["status"] != "added":
@@ -448,19 +451,24 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                                   prompts.repro_test(state["failures"], state["candidate_diff"],
                                                      state.get("root_cause_hint", ""), existing))
             result = repro_tool.verify_repro(sb, repro_tool.extract_test_code(answer),
-                                             f"test_codeguardian_{sb.run_id}.py", cfg.test_timeout)
+                                             f"test_codeguardian_{sb.run_id}.py", cfg.test_timeout, cfg.suite_timeout,
+                                             preferred_tests=state["targets"])
         except LLMError as e:
             result = {"status": "rejected", "reason": f"LLM error: {e}"}
-        out = {"repro": result}
         if result["status"] == "added":
-            start = state.get("start_sha", "")
-            out.update({"candidate_diff": diff_since(sb, start) if start else current_diff(sb),
+            suite = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
+            verdict = _post_check(state, suite)
+            if verdict.ok and set(result["tests"]).issubset(suite.passed):
+                start = state.get("start_sha", "")
+                return {"repro": result, "after": suite.to_dict(),
+                        "candidate_diff": diff_since(sb, start) if start else current_diff(sb),
                         "candidate_files": files_since(sb, start) if start else changed_files(sb),
-                        "log": [_ev("repro_test", f"Added regression test {result['path']}: fails on the old code, "
-                                                  "passes on the fix", code=result["code"])]})
-        else:
-            out["log"] = [_ev("repro_test", f"Regression test not kept: {result['reason']}")]
-        return out
+                        "log": [_ev("repro_test", f"Added regression test {result['path']}: fails on the old code "
+                                    f"and passes in the fixed suite ({suite.counts()})", code=result["code"])]}
+            (sb.repo / result["path"]).unlink(missing_ok=True)
+            reason = "; ".join(verdict.reasons) or "the generated tests did not all pass in the full suite"
+            result = {"status": "rejected", "reason": reason}
+        return {"repro": result, "log": [_ev("repro_test", f"Regression test not kept: {result['reason']}")]}
 
     def test_strength(state: AgentState) -> dict:
         if not cfg.mutation:
@@ -468,9 +476,11 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         sb = _sb(state)
         # mutants are only made in source files (test files in the diff, like a new regression test, are skipped)
         res = mutation_tool.mutation_check(sb, state["candidate_diff"], cfg.max_mutants, cfg.test_timeout,
-                                           cfg.suite_timeout)
+                                           cfg.suite_timeout, flaky=state.get("flaky", {}))
         if not res["total"]:
-            return {"mutation": res, "log": [_ev("test_strength", "No mutants could be made from the changed lines")]}
+            message = ("Mutation check could not complete for any mutant" if res["inconclusive"]
+                       else "No mutants could be made from the changed lines")
+            return {"mutation": res, "log": [_ev("test_strength", message)]}
         return {"mutation": res,
                 "log": [_ev("test_strength", f"Tests caught {res['killed']} of {res['total']} bugs planted in the fixed lines",
                             mutation=res)]}
