@@ -123,7 +123,7 @@ def build_report(state: dict, usage: dict) -> str:
         lines.append(f"**Confidence:** {state.get('confidence', '-')}  ")
     lines.append("")
 
-    if status in ("gave_up", "nothing_to_fix", "no_tests"):
+    if status in ("gave_up", "nothing_to_fix", "no_tests", "error"):
         lines += ["## Why it stopped", "", state.get("stop_reason", ""), ""]
 
     if state.get("explanation"):

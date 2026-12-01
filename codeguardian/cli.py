@@ -92,6 +92,8 @@ def main(argv=None) -> int:
         return 2
     final = run_agent(args.source, llm, args.auto_approve, not args.no_install, issue=issue, cfg=cfg)
     print(f"\nStatus: {final.get('status')}   Report: {final.get('report_path')}")
+    if final.get("status") == "error" and final.get("stop_reason"):
+        print(final["stop_reason"], file=sys.stderr)
     if final.get("pr"):
         print(f"PR / patch: {final['pr']}")
     return 0 if final.get("status") in ("fixed", "approved", "nothing_to_fix") else 1

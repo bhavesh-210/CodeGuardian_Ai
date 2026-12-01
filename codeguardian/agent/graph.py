@@ -26,7 +26,7 @@ from ..tools import mutation as mutation_tool, origin as origin_tool, probe as p
 from ..tools.guardrails import literals_from_tests, new_failures, post_test_check, pre_test_check
 from ..tools.inspector import is_test_file, python_files, select_context
 from ..tools.patcher import PatchError, apply_edits, diff_hash, diff_stats, parse_edits
-from ..tools.sandbox import (Sandbox, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
+from ..tools.sandbox import (Sandbox, SandboxSetupError, add_worktree, changed_files, create_sandbox, current_diff, diff_since,
                              files_since, remove_worktree, reset_to_clean)
 from ..tools.static_checks import ruff_error_count
 from ..tools.test_runner import Failure, Frame, TestResult, run_tests
@@ -80,8 +80,12 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
 
     # ================================================================ intake
     def setup(state: AgentState) -> dict:
-        sb = create_sandbox(state["source"], cfg.workspace_root, install_deps=install_deps,
-                            docker_image=cfg.docker_image)
+        try:
+            sb = create_sandbox(state["source"], cfg.workspace_root, install_deps=install_deps,
+                                docker_image=cfg.docker_image)
+        except SandboxSetupError as exc:
+            return {"sandbox": exc.sandbox.to_dict(), "status": "error", "stop_reason": str(exc),
+                    "log": [_ev("setup", str(exc).splitlines()[0])]}
         where = f" in Docker ({cfg.docker_image})" if cfg.docker_image else ""
         return {"sandbox": sb.to_dict(), "attempts": [], "attempt_no": 0, "warnings": [], "status": "running",
                 "tried_hashes": [], "candidates": ["__reset__"], "checkpoints": [],
@@ -573,7 +577,8 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
                      ("human_review", human_review), ("open_pr", open_pr)]:
         g.add_node(name, fn)
     g.add_edge(START, "setup")
-    g.add_edge("setup", "run_tests")
+    g.add_conditional_edges("setup", lambda state: "run_tests" if state["status"] == "running" else "report",
+                            ["run_tests", "report"])
     g.add_conditional_edges("run_tests", after_tests, ["localize", "write_issue_test", "report"])
     g.add_conditional_edges("write_issue_test", after_issue, ["run_tests", "report"])
     g.add_edge("localize", "hypothesize")

@@ -372,7 +372,7 @@ function render(s) {
   const tag = $("tag");
   const active = s.stages.find((x) => x.state === "active");
   let kicker = "Inspection", title = "", sub = "", tone = "";
-  if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error; }
+  if (s.status === "error") { tone = "fail"; kicker = "Inspection stopped"; title = "The run hit an error"; sub = s.error || s.stop_reason; }
   else if (s.waiting) { kicker = "Inspection complete"; title = "Fix ready for your review"; sub = "Every check below passed. Look over the change, then decide."; }
   else if (s.busy || ["running", "starting"].includes(s.status)) {
     kicker = '<span class="spinner" aria-hidden="true"></span> Inspecting';
@@ -435,7 +435,7 @@ function render(s) {
     done.hidden = false;
     done.innerHTML = s.pr.url ? `Pull request opened: <a href="${esc(s.pr.url)}">${esc(s.pr.url)}</a>`
       : `Committed <code>${esc((s.pr.commit || "").slice(0, 8))}</code> on branch <code>${esc(s.pr.branch)}</code>.` + (s.pr.error ? `<br><small>${esc(s.pr.error)}</small>` : "");
-  } else if (["gave_up", "rejected"].includes(s.status) && s.stop_reason) {
+  } else if (["gave_up", "rejected", "error"].includes(s.status) && s.stop_reason) {
     done.hidden = false; done.className = "outcome neutral";
     done.innerHTML = esc(s.stop_reason) + (s.stop_detail ? `<details><summary>Technical details</summary><pre>${esc(s.stop_detail)}</pre></details>` : "");
   }

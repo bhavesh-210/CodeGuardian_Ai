@@ -6,17 +6,19 @@ tests), and runs every command with a timeout. The user's original code is
 never touched.
 
 Two isolation levels:
-  * default - a temporary copy + per-test and per-run timeouts (+ a venv if the
-    project has requirements.txt)
+  * default - a temporary copy + per-test and per-run timeouts, with a separate
+    venv when the target declares Python dependencies
   * Docker  - set CG_DOCKER_IMAGE (see Dockerfile.sandbox): every project command
     runs in a container with no network, 1 CPU and 1 GB of memory.
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -49,12 +51,15 @@ def run(cmd: list[str], cwd: str | Path, timeout: int = 300, env: dict | None = 
     if env:
         full_env.update(env)
     try:
-        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, timeout=timeout, env=full_env)
+        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, errors="replace",
+                           timeout=timeout, env=full_env)
         return CmdResult(p.returncode, p.stdout, p.stderr)
     except subprocess.TimeoutExpired as e:
-        out = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
-        err = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
+        out = e.stdout.decode(errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+        err = e.stderr.decode(errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
         return CmdResult(-1, out, err + f"\n[timed out after {timeout}s]", timed_out=True)
+    except OSError as e:
+        return CmdResult(127 if isinstance(e, FileNotFoundError) else 126, "", str(e))
 
 
 @dataclass
@@ -74,15 +79,31 @@ class Sandbox:
     def exec(self, args: list[str], cwd: Path | None = None, timeout: int = 300, env: dict | None = None) -> CmdResult:
         """Run the project's Python (`args` excludes the interpreter) on the host or in Docker."""
         cwd = Path(cwd or self.repo)
+        env = dict(env or {})
+        # Resolve code from the checkout under test before any installed copy.
+        paths = [str(cwd)]
+        if (cwd / "src").is_dir():
+            paths.append(str(cwd / "src"))
         if not self.docker_image:
+            inherited = env.get("PYTHONPATH", os.environ.get("PYTHONPATH"))
+            if inherited:
+                paths.append(inherited)
+            env["PYTHONPATH"] = os.pathsep.join(paths)
+            python_dir = Path(self.python).parent
+            if python_dir.parent == self.root / ".venv":
+                env["VIRTUAL_ENV"] = str(python_dir.parent)
+                env["PATH"] = os.pathsep.join((str(python_dir), env.get("PATH", os.environ.get("PATH", os.defpath))))
             return run([self.python, *args], cwd=cwd, timeout=timeout, env=env)
         deps = self.root / ".deps"
         docker = ["docker", "run", "--rm", "--network", "none", "--memory", "1g", "--cpus", "1",
                   "-v", f"{self.root}:{self.root}", "-v", f"{PACKAGE_DIR}:{PACKAGE_DIR}:ro",
                   "-w", str(cwd), "-e", "PYTHONDONTWRITEBYTECODE=1"]
         if deps.exists():
-            docker += ["-e", f"PYTHONPATH={deps}"]
-        for k, v in (env or {}).items():
+            paths.append(str(deps))
+        if env.get("PYTHONPATH"):
+            paths.append(env["PYTHONPATH"])
+        env["PYTHONPATH"] = ":".join(paths)
+        for k, v in env.items():
             docker += ["-e", f"{k}={v}"]
         # +30s so docker's own start-up never eats the project's time budget
         return run([*docker, self.docker_image, self.python, *args], cwd=cwd, timeout=timeout + 30)
@@ -99,6 +120,12 @@ class Sandbox:
 def _git_identity(repo: Path) -> None:
     run(["git", "config", "user.email", "codeguardian@local"], repo)
     run(["git", "config", "user.name", "CodeGuardian AI"], repo)
+
+
+class SandboxSetupError(RuntimeError):
+    def __init__(self, sandbox: Sandbox, message: str):
+        self.sandbox = sandbox
+        super().__init__(message)
 
 
 def create_sandbox(source: str, workspace_root: str = ".codeguardian_runs", install_deps: bool = True,
@@ -143,32 +170,61 @@ def create_sandbox(source: str, workspace_root: str = ".codeguardian_runs", inst
 
     python = "python" if docker_image else sys.executable
     sb = Sandbox(run_id, root, repo, baseline, branch, python, source, docker_image)
-    req = repo / "requirements.txt"
-    if install_deps and req.exists():
-        if docker_image:
-            _docker_install(sb, req)
-        else:
-            sb.python = _make_venv(root, repo, req)
+    if install_deps:
+        _install_environment(sb)
     return sb
 
 
-def _make_venv(root: Path, repo: Path, req: Path) -> str:
-    """Per-run venv that still sees the agent's own tools (pytest, coverage, hypothesis)."""
-    venv = root / ".venv"
-    res = run([sys.executable, "-m", "venv", "--system-site-packages", str(venv)], cwd=root, timeout=120)
-    if res.returncode != 0:
-        return sys.executable
-    py = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
-    run([py, "-m", "pip", "install", "-q", "-r", str(req)], cwd=repo, timeout=600)
-    return py
+def _install_environment(sb: Sandbox) -> None:
+    req = sb.repo / "requirements.txt"
+    pyproject = sb.repo / "pyproject.toml"
+    is_package = (sb.repo / "setup.py").is_file() or (pyproject.is_file() and bool(re.search(
+        r"^\s*\[(?:build-system|project|tool\.poetry)\]\s*(?:#.*)?$", pyproject.read_text(), re.MULTILINE)))
+    if not req.is_file() and not is_package:
+        return
+
+    # Package builds can write metadata into their source directory. Keep this
+    # checkout for local editable dependencies and out of the repair diff.
+    stage = add_worktree(sb, "dependency-setup")
+    if sb.docker_image:
+        deps = sb.root / ".deps"
+        deps.mkdir()
+        pip = ["docker", "run", "--rm", "-v", f"{sb.root}:{sb.root}", "-w", str(stage),
+               sb.docker_image, sb.python, "-m", "pip", "install", "--target", str(deps), "--upgrade"]
+    else:
+        venv = sb.root / ".venv"
+        _setup_command(sb, [sys.executable, "-m", "venv", str(venv)], sb.root, 120,
+                       "Could not create the project virtual environment.")
+        sb.python = str(venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
+        pip = [sb.python, "-m", "pip", "install"]
+
+    if req.is_file():
+        _setup_command(sb, [*pip, "-r", req.name], stage, 600, "Could not install requirements.txt.")
+    if is_package:
+        _setup_command(sb, [*pip, "."], stage, 600, "Could not install the project package.")
+    if not sb.docker_image:
+        _add_agent_tools(sb)
 
 
-def _docker_install(sb: Sandbox, req: Path) -> None:
-    """Install requirements into <root>/.deps (the only step allowed to use the network)."""
-    deps = sb.root / ".deps"
-    deps.mkdir(exist_ok=True)
-    run(["docker", "run", "--rm", "-v", f"{sb.root}:{sb.root}", "-w", str(sb.repo), sb.docker_image,
-         sb.python, "-m", "pip", "install", "-q", "--target", str(deps), "-r", str(req)], cwd=sb.root, timeout=900)
+def _setup_command(sb: Sandbox, cmd: list[str], cwd: Path, timeout: int, message: str) -> CmdResult:
+    result = run(cmd, cwd=cwd, timeout=timeout)
+    if result.returncode != 0:
+        raise SandboxSetupError(sb, f"{message}\n{result.output.strip()[-2400:]}")
+    return result
+
+
+def _add_agent_tools(sb: Sandbox) -> None:
+    # A venv created from an existing venv does not inherit that venv's
+    # packages via --system-site-packages. Add the actual agent site dirs
+    # after the target has installed its own dependencies.
+    result = _setup_command(sb, [sb.python, "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                            sb.root, 30, "Could not locate the project virtual environment's packages.")
+    site = Path(result.stdout.strip())
+    paths = set(sysconfig.get_path(key) for key in ("purelib", "platlib"))
+    try:
+        (site / "codeguardian-agent-tools.pth").write_text("\n".join(sorted(paths)) + "\n")
+    except OSError as e:
+        raise SandboxSetupError(sb, f"Could not expose CodeGuardian's test tools.\n{e}") from e
 
 
 def reset_to_clean(sb: Sandbox) -> None:
