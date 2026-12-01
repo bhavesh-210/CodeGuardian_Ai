@@ -84,13 +84,17 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
     def run_tests_node(state: AgentState) -> dict:
         sb = _sb(state)
         res = run_tests(sb, timeout_per_test=cfg.test_timeout, suite_timeout=cfg.suite_timeout)
-        log = [_ev("run_tests", f"{len(res.passed)} passed, {len(res.failed)} failed",
-                   passed=len(res.passed), failed=len(res.failed))]
-        if res.collection_error and not res.failed:
+        log = [_ev("run_tests", res.counts(), passed=len(res.passed), failed=len(res.failed))]
+        if res.collection_error:
             return {"baseline": res.to_dict(), "status": "gave_up", "targets": [],
                     "stop_reason": "Tests could not be collected (import error, missing dependency or syntax error):\n"
                                    + res.collection_error[-1500:],
                     "log": log + [_ev("run_tests", "Collection error - cannot continue")]}
+        if not res.complete:
+            details = f"\n{res.raw_tail}" if res.raw_tail else ""
+            return {"baseline": res.to_dict(), "status": "gave_up", "targets": [],
+                    "stop_reason": f"{res.run_error or 'The test run was interrupted.'}{details}",
+                    "log": log + [_ev("run_tests", res.run_error or "Test run interrupted")]}
         # a test that hangs until the timeout is a deterministic bug (e.g. an infinite loop): no need to re-run it
         hung = {f.nodeid for f in res.failures if "Timeout" in f.message or "Timeout" in f.exc_type}
         flaky = flaky_tool.detect_flaky(sb, [t for t in res.failed if t not in hung], cfg.flaky_reruns, cfg.test_timeout)
@@ -102,9 +106,16 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
             if state.get("issue") and not state.get("issue_test"):
                 return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
                         "log": log + [_ev("run_tests", "No failing test yet; writing one from the issue text")]}
-            reason = "All tests pass." if not res.failed else "Only flaky tests fail; nothing deterministic to fix."
+            if res.failed:
+                reason, status = "Only flaky tests fail. No deterministic failure to repair.", "nothing_to_fix"
+            elif not res.all_green:
+                reason = "No tests were collected." if not res.total else "No tests ran to a passing or failing outcome."
+                status = "no_tests"
+            else:
+                reason = "All tests pass." if len(res.passed) == res.total else res.counts() + "."
+                status = "nothing_to_fix"
             return {"baseline": res.to_dict(), "flaky": flaky, "targets": [], "failures": [],
-                    "status": "nothing_to_fix", "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
+                    "status": status, "stop_reason": reason, "log": log + [_ev("run_tests", reason)]}
         return {"baseline": res.to_dict(), "flaky": flaky, "targets": targets, "failures": failures,
                 "protected": list(res.passed), "log": log}
 

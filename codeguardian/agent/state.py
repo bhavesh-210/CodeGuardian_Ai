@@ -5,7 +5,7 @@ from __future__ import annotations
 import operator
 from typing import Annotated, Any, Literal, TypedDict
 
-Status = Literal["running", "fixed", "gave_up", "nothing_to_fix", "approved", "rejected", "error"]
+Status = Literal["running", "fixed", "gave_up", "nothing_to_fix", "no_tests", "approved", "rejected", "error"]
 
 
 class Attempt(TypedDict, total=False):

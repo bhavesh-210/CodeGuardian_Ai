@@ -4,6 +4,7 @@ from __future__ import annotations
 from .tools.impact import summarize as impact_summary
 from .tools.inspector import is_test_file
 from .tools.patcher import diff_stats
+from .tools.test_runner import TestResult
 
 
 def source_only(diff: str) -> str:
@@ -107,6 +108,7 @@ def build_report(state: dict, usage: dict) -> str:
     base = state.get("baseline", {}) or {}
     after = state.get("after", {}) or {}
     title = {"fixed": "Bug fixed", "gave_up": "Could not fix the bug", "nothing_to_fix": "Nothing to fix",
+             "no_tests": "No passing or failing tests",
              "error": "Run failed"}.get(status, status)
     lines = [f"# CodeGuardian report: {title}", ""]
     lines.append(f"**Project:** `{state.get('source', '')}`  ")
@@ -117,16 +119,15 @@ def build_report(state: dict, usage: dict) -> str:
         lines.append(f"**Confidence:** {state.get('confidence', '-')}  ")
     lines.append("")
 
-    if status in ("gave_up", "nothing_to_fix"):
+    if status in ("gave_up", "nothing_to_fix", "no_tests"):
         lines += ["## Why it stopped", "", state.get("stop_reason", ""), ""]
 
     if state.get("explanation"):
         lines += ["## Root cause", "", state["explanation"], ""]
 
-    lines += ["## Tests", "",
-              f"Before: {len(base.get('passed', []))} passed, {len(base.get('failed', []))} failed.  "]
+    lines += ["## Tests", "", f"Before: {TestResult.from_dict(base).counts()}.  "]
     if after:
-        lines.append(f"After: {len(after.get('passed', []))} passed, {len(after.get('failed', []))} failed.")
+        lines.append(f"After: {TestResult.from_dict(after).counts()}.")
     lines += ["", "Tests that were failing (targets):", _fmt_tests(state.get("targets", [])), ""]
     if state.get("flaky"):
         lines += ["Flaky tests (left out of the repair, pass rate shown):"]

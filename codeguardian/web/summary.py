@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from ..report import source_only
 from ..tools.patcher import diff_stats
+from ..tools.test_runner import TestResult
 
 # The five stages people see, and which agent steps belong to each
 STAGES = [
@@ -72,7 +73,7 @@ def stages(state: dict, busy: bool, waiting: bool, error: str = "") -> list[dict
         elif i == current:
             if busy or waiting:
                 st = "active"
-            elif status in ("gave_up", "error") or error:
+            elif status in ("gave_up", "error", "no_tests") or error:
                 st = "failed"
             else:
                 st = "done"
@@ -101,20 +102,15 @@ def tests(state: dict) -> list[dict]:
     """Every test with its result before and after the fix (for the test bench grid)."""
     base, after = state.get("baseline") or {}, state.get("after") or {}
     flaky = state.get("flaky") or {}
-    names = list(dict.fromkeys((base.get("failed") or []) + (base.get("passed") or [])))
-    for n in (after.get("passed") or []) + (after.get("failed") or []):
-        if n not in names:
-            names.append(n)  # e.g. a regression test the agent added
-    out = []
-    for n in names:
-        before = "fail" if n in (base.get("failed") or []) else "pass" if n in (base.get("passed") or []) else "new"
-        if n in flaky:
-            before = "flaky"
-        now = None
-        if after:
-            now = "pass" if n in (after.get("passed") or []) else "fail" if n in (after.get("failed") or []) else None
-        out.append({"name": n, "short": n.split("::")[-1], "before": before, "after": now})
-    return out
+    labels = {"failed": "fail", "passed": "pass", "skipped": "skipped", "xfailed": "xfailed", "xpassed": "xpassed"}
+
+    def outcomes(result: dict) -> dict:
+        return {name: label for field, label in labels.items() for name in result.get(field, [])}
+
+    before, now = outcomes(base), outcomes(after)
+    return [{"name": name, "short": name.rsplit("::", 1)[-1],
+             "before": "flaky" if name in flaky else before.get(name, "new"), "after": now.get(name)}
+            for name in dict.fromkeys([*before, *now])]
 
 
 def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, demo: bool, source: str) -> dict:
@@ -129,7 +125,7 @@ def summarize(state: dict, busy: bool, waiting: bool, error: str, usage: dict, d
         "tests": tests(state),
         "failing_before": len(base.get("failed", [])) if base and (base.get("passed") or base.get("failed")) else None,
         "failing_after": len(after.get("failed", [])) if after else None,
-        "total_tests": (len(base.get("passed", [])) + len(base.get("failed", []))) if base else None,
+        "total_tests": TestResult.from_dict(base).total if base else None,
         "attempts": state.get("attempt_no", 0),
         "confidence": state.get("confidence") if state.get("confidence") not in (None, "none") else None,
         "confidence_reasons": state.get("confidence_reasons", []),

@@ -13,6 +13,7 @@ from .sandbox import Sandbox
 
 REPORT_DIR = ".codeguardian"
 CONFIG_FILES = ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg")
+OUTCOMES = ("passed", "failed", "skipped", "xfailed", "xpassed")
 
 
 def _has_own_config(workdir: Path) -> bool:
@@ -49,6 +50,7 @@ class Failure:
     message: str
     frames: list[Frame] = field(default_factory=list)
     longrepr: str = ""
+    phase: str = "call"
 
     @property
     def signature(self) -> str:
@@ -67,14 +69,29 @@ class TestResult:
     collection_error: str = ""
     timed_out: bool = False
     raw_tail: str = ""
+    exit_code: int | None = None
+    run_error: str = ""
+    skipped: list[str] = field(default_factory=list)
+    xfailed: list[str] = field(default_factory=list)
+    xpassed: list[str] = field(default_factory=list)
 
     @property
     def total(self) -> int:
-        return len(self.passed) + len(self.failed)
+        return sum(len(getattr(self, outcome)) for outcome in OUTCOMES)
+
+    @property
+    def complete(self) -> bool:
+        return not (self.collection_error or self.run_error or self.timed_out)
 
     @property
     def all_green(self) -> bool:
-        return not self.failed and not self.collection_error and self.total > 0
+        return self.complete and self.exit_code in (None, 0) and not self.failed and bool(self.passed or self.xpassed)
+
+    def counts(self) -> str:
+        counts = [f"{len(self.passed)} passed", f"{len(self.failed)} failed"]
+        counts.extend(f"{len(getattr(self, outcome))} {outcome}" for outcome in OUTCOMES[2:]
+                      if getattr(self, outcome))
+        return ", ".join(counts)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -83,8 +100,9 @@ class TestResult:
     @staticmethod
     def from_dict(d: dict) -> "TestResult":
         fails = [Failure(**{**f, "frames": [Frame(**fr) for fr in f.get("frames", [])]}) for f in d.get("failures", [])]
-        return TestResult(d.get("passed", []), d.get("failed", []), fails,
-                          d.get("collection_error", ""), d.get("timed_out", False), d.get("raw_tail", ""))
+        fields = {key: value for key, value in d.items() if key in TestResult.__dataclass_fields__}
+        fields["failures"] = fails
+        return TestResult(**fields)
 
 
 def _parse_exc(message: str, longrepr: str) -> tuple[str, str]:
@@ -113,33 +131,54 @@ def run_tests(sb: Sandbox, nodeids: list[str] | None = None, timeout_per_test: i
     if report.exists():
         report.unlink()
     cmd = ["-m", "pytest", "-q", "-p", "no:cacheprovider", "--json-report", *isolation_args(workdir),
-           f"--json-report-file={report}", f"--timeout={timeout_per_test}", "-o", "console_output_style=classic"]
+           f"--json-report-file={report}", f"--timeout={timeout_per_test}", "--maxfail=0",
+           "-o", "console_output_style=classic"]
     cmd += extra_args or []
     cmd += nodeids or []
     res = sb.exec(cmd, cwd=workdir, timeout=suite_timeout)
 
-    result = TestResult(timed_out=res.timed_out, raw_tail=res.output[-3000:])
+    result = TestResult(timed_out=res.timed_out, raw_tail=res.output[-3000:], exit_code=res.returncode)
+    if res.timed_out:
+        result.run_error = f"pytest exceeded the suite timeout of {suite_timeout}s."
+    elif res.returncode not in (0, 1, 5):
+        result.run_error = f"pytest exited with code {res.returncode} before completing successfully."
     if not report.exists():
-        result.collection_error = res.output[-3000:] or "pytest produced no report"
+        result.run_error = result.run_error or "pytest produced no report."
         return result
 
-    data = json.loads(report.read_text())
-    for col in data.get("collectors", []):
-        if col.get("outcome") == "failed":
-            result.collection_error += f"{col.get('nodeid')}: {col.get('longrepr', '')[-1500:]}\n"
+    try:
+        _read_report(result, json.loads(report.read_text()))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        result.run_error = result.run_error or f"Could not read pytest's report: {exc}"
+    if res.returncode == 1 and not result.failed:
+        result.run_error = result.run_error or "pytest reported failure without a test failure."
+    return result
 
-    for t in data.get("tests", []):
+
+def _read_report(result: TestResult, data: dict) -> None:
+    for col in data.get("collectors", []):
+        if col["outcome"] == "failed":
+            result.collection_error += f"{col['nodeid']}: {col.get('longrepr', '')[-1500:]}\n"
+
+    for t in data["tests"]:
         nodeid, outcome = t["nodeid"], t["outcome"]
-        if outcome in ("passed", "xpassed"):
-            result.passed.append(nodeid)
-        elif outcome in ("failed", "error"):
+        if outcome in ("failed", "error"):
             result.failed.append(nodeid)
-            phase = t.get("call") if t.get("call", {}).get("outcome") == "failed" else (t.get("setup") or t.get("call") or {})
+            phase_name = next((name for name in ("setup", "call", "teardown")
+                               if t.get(name, {}).get("outcome") == "failed"), "call")
+            phase = t.get(phase_name, {})
             crash = phase.get("crash") or {}
             longrepr = phase.get("longrepr", "") or ""
             exc_type, message = _parse_exc(crash.get("message", ""), longrepr)
             frames = [Frame(fr.get("path", ""), int(fr.get("lineno", 0) or 0), fr.get("message", ""))
                       for fr in phase.get("traceback", []) or []]
-            result.failures.append(Failure(nodeid, outcome, exc_type, message[:500], frames, longrepr[-2500:]))
-        # skipped / xfailed tests are ignored on purpose
-    return result
+            result.failures.append(Failure(nodeid, outcome, exc_type, message[:500], frames,
+                                           longrepr[-2500:], phase_name))
+        elif outcome in OUTCOMES:
+            getattr(result, outcome).append(nodeid)
+        else:
+            result.run_error = result.run_error or f"Unknown pytest outcome {outcome!r} for {nodeid}."
+    summary = data["summary"]
+    selected = summary["collected"] - summary.get("deselected", 0)
+    if result.total != selected:
+        result.run_error = result.run_error or f"pytest reported results for {result.total} of {selected} selected tests."
