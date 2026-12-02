@@ -119,8 +119,15 @@ class Sandbox:
 
 
 def _git_identity(repo: Path) -> None:
-    run(["git", "config", "user.email", "codeguardian@local"], repo)
-    run(["git", "config", "user.name", "CodeGuardian AI"], repo)
+    """Local git settings for the sandbox copy only (the user's own config is never touched).
+
+    Commits here run unattended, so anything that needs the user (commit signing with a GPG
+    passphrase, the project's own git hooks) would make them fail silently and leave the repo
+    without a HEAD. The sandbox is a throwaway copy: sign nothing, run no hooks."""
+    for key, value in (("user.email", "codeguardian@local"), ("user.name", "CodeGuardian AI"),
+                       ("commit.gpgsign", "false"), ("tag.gpgsign", "false"),
+                       ("core.hooksPath", str(repo / ".git" / "codeguardian-no-hooks"))):
+        run(["git", "config", key, value], repo)
 
 
 class SandboxSetupError(RuntimeError):
@@ -164,6 +171,13 @@ def create_sandbox(source: str, workspace_root: str = ".codeguardian_runs", inst
     # commit any uncommitted local changes so diffs only show the agent's work
     run(["git", "add", "-A"], repo)
     run(["git", "commit", "-q", "-m", f"{SNAPSHOT_PREFIX} snapshot of working tree"], repo)
+    why = ""
+    if run(["git", "rev-parse", "--verify", "-q", "HEAD"], repo).returncode != 0:
+        # fail here with the reason, not later as "git worktree add failed: invalid reference: HEAD"
+        why = run(["git", "commit", "--allow-empty", "-q", "-m", f"{SNAPSHOT_PREFIX} snapshot"], repo).output.strip()
+    if run(["git", "rev-parse", "--verify", "-q", "HEAD"], repo).returncode != 0:
+        raise RuntimeError("Could not create the first git commit in the working copy, so fixes can't be "
+                           f"tested safely. git said: {why[-400:] or 'no output'}")
 
     branch = f"codeguardian/fix-{run_id}"
     run(["git", "checkout", "-q", "-b", branch], repo)

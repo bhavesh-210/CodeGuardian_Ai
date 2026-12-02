@@ -81,3 +81,29 @@ def test_value(): assert VALUE == 2
         result = run_tests(sandbox, cwd=checkout)
         assert result.passed == ["test_app.py::test_installed"]
         assert result.failed == ["test_app.py::test_value"]
+
+
+def test_sandbox_commits_ignore_user_signing_and_hooks(tmp_path, monkeypatch):
+    """A user with commit.gpgsign=true (and a git hook that rejects commits) must still get a
+    working sandbox: the first commit used to fail silently, then the Fix step crashed with
+    'git worktree add failed: invalid reference: HEAD'."""
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("[user]\n\tname = Someone\n\temail = s@x\n[commit]\n\tgpgsign = true\n"
+                         "[gpg]\n\tprogram = false\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    project = tmp_path / "project"
+    (project / ".git" / "hooks").mkdir(parents=True)
+    import subprocess
+    subprocess.run(["git", "init", "-q"], cwd=project, check=True)
+    hook = project / ".git" / "hooks" / "pre-commit"
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    (project / "app.py").write_text("def f(): return 1\n")
+    (project / "test_app.py").write_text("from app import f\n\ndef test_f(): assert f() == 1\n")
+
+    sandbox = create_sandbox(str(project), str(tmp_path / "runs"), install_deps=False)
+    assert sandbox.git("rev-parse", "--verify", "-q", "HEAD").returncode == 0
+    wt = add_worktree(sandbox, "candidate")      # the step that used to crash
+    assert (wt / "app.py").exists()
+    # the user's own config is untouched
+    assert "gpgsign = true" in gitconfig.read_text()
