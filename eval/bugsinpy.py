@@ -90,9 +90,13 @@ def fix_locations(patch: str) -> dict[str, list[int]]:
 
 
 def run_pytest(repo: Path, nodeids: list[str], python: str) -> dict[str, str]:
+    repo = repo.resolve()   # macOS temp dirs are symlinks (/var -> /private/var); --rootdir needs the real path
     report = repo / ".bip_report.json"
+    # --rootdir/--confcutdir: when cases live inside this repo, pytest would otherwise use
+    # CodeGuardian's own pytest.ini and report node ids relative to it, so none would match.
     sh([python, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--json-report", f"--json-report-file={report}",
-        "--timeout=60", "-o", "addopts=", *nodeids], cwd=repo, timeout=600)
+        "--timeout=60", "-o", "addopts=", f"--rootdir={repo}", f"--confcutdir={repo}", *nodeids],
+       cwd=repo, timeout=600)
     if not report.exists():
         return {}
     data = json.loads(report.read_text())

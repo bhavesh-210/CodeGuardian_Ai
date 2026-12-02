@@ -1,0 +1,289 @@
+{
+  "name": "CodeGuardian AI agent (LangGraph)",
+  "nodes": [
+    {
+      "id": "__start__",
+      "name": "__start__"
+    },
+    {
+      "id": "setup",
+      "name": "setup"
+    },
+    {
+      "id": "run_tests",
+      "name": "run_tests"
+    },
+    {
+      "id": "write_issue_test",
+      "name": "write_issue_test"
+    },
+    {
+      "id": "localize",
+      "name": "localize"
+    },
+    {
+      "id": "hypothesize",
+      "name": "hypothesize"
+    },
+    {
+      "id": "investigate",
+      "name": "investigate"
+    },
+    {
+      "id": "diagnose",
+      "name": "diagnose"
+    },
+    {
+      "id": "choose_bugs",
+      "name": "choose_bugs"
+    },
+    {
+      "id": "generate_candidates",
+      "name": "generate_candidates"
+    },
+    {
+      "id": "evaluate_candidate",
+      "name": "evaluate_candidate"
+    },
+    {
+      "id": "select_candidate",
+      "name": "select_candidate"
+    },
+    {
+      "id": "validate_patch",
+      "name": "validate_patch"
+    },
+    {
+      "id": "apply_and_test",
+      "name": "apply_and_test"
+    },
+    {
+      "id": "checkpoint",
+      "name": "checkpoint"
+    },
+    {
+      "id": "reflect",
+      "name": "reflect"
+    },
+    {
+      "id": "impact",
+      "name": "impact"
+    },
+    {
+      "id": "repro_test",
+      "name": "repro_test"
+    },
+    {
+      "id": "test_strength",
+      "name": "test_strength"
+    },
+    {
+      "id": "report",
+      "name": "report"
+    },
+    {
+      "id": "human_review",
+      "name": "human_review"
+    },
+    {
+      "id": "open_pr",
+      "name": "open_pr"
+    },
+    {
+      "id": "__end__",
+      "name": "__end__"
+    }
+  ],
+  "edges": [
+    {
+      "source": "__start__",
+      "target": "setup",
+      "conditional": false
+    },
+    {
+      "source": "apply_and_test",
+      "target": "checkpoint",
+      "conditional": true
+    },
+    {
+      "source": "apply_and_test",
+      "target": "impact",
+      "conditional": true
+    },
+    {
+      "source": "apply_and_test",
+      "target": "reflect",
+      "conditional": true
+    },
+    {
+      "source": "checkpoint",
+      "target": "localize",
+      "conditional": true
+    },
+    {
+      "source": "checkpoint",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "choose_bugs",
+      "target": "generate_candidates",
+      "conditional": true
+    },
+    {
+      "source": "choose_bugs",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "diagnose",
+      "target": "choose_bugs",
+      "conditional": false
+    },
+    {
+      "source": "evaluate_candidate",
+      "target": "select_candidate",
+      "conditional": false
+    },
+    {
+      "source": "generate_candidates",
+      "target": "evaluate_candidate",
+      "conditional": true
+    },
+    {
+      "source": "generate_candidates",
+      "target": "reflect",
+      "conditional": true
+    },
+    {
+      "source": "human_review",
+      "target": "__end__",
+      "conditional": true
+    },
+    {
+      "source": "human_review",
+      "target": "hypothesize",
+      "conditional": true
+    },
+    {
+      "source": "human_review",
+      "target": "open_pr",
+      "conditional": true
+    },
+    {
+      "source": "hypothesize",
+      "target": "investigate",
+      "conditional": false
+    },
+    {
+      "source": "impact",
+      "target": "repro_test",
+      "conditional": false
+    },
+    {
+      "source": "investigate",
+      "target": "diagnose",
+      "conditional": true
+    },
+    {
+      "source": "investigate",
+      "target": "generate_candidates",
+      "conditional": true
+    },
+    {
+      "source": "localize",
+      "target": "hypothesize",
+      "conditional": false
+    },
+    {
+      "source": "reflect",
+      "target": "hypothesize",
+      "conditional": true
+    },
+    {
+      "source": "reflect",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "report",
+      "target": "__end__",
+      "conditional": true
+    },
+    {
+      "source": "report",
+      "target": "human_review",
+      "conditional": true
+    },
+    {
+      "source": "repro_test",
+      "target": "test_strength",
+      "conditional": false
+    },
+    {
+      "source": "run_tests",
+      "target": "localize",
+      "conditional": true
+    },
+    {
+      "source": "run_tests",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "run_tests",
+      "target": "write_issue_test",
+      "conditional": true
+    },
+    {
+      "source": "select_candidate",
+      "target": "reflect",
+      "conditional": true
+    },
+    {
+      "source": "select_candidate",
+      "target": "validate_patch",
+      "conditional": true
+    },
+    {
+      "source": "setup",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "setup",
+      "target": "run_tests",
+      "conditional": true
+    },
+    {
+      "source": "test_strength",
+      "target": "report",
+      "conditional": false
+    },
+    {
+      "source": "validate_patch",
+      "target": "apply_and_test",
+      "conditional": true
+    },
+    {
+      "source": "validate_patch",
+      "target": "reflect",
+      "conditional": true
+    },
+    {
+      "source": "write_issue_test",
+      "target": "report",
+      "conditional": true
+    },
+    {
+      "source": "write_issue_test",
+      "target": "run_tests",
+      "conditional": true
+    },
+    {
+      "source": "open_pr",
+      "target": "__end__",
+      "conditional": false
+    }
+  ]
+}

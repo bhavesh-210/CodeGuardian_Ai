@@ -1,0 +1,70 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	setup(setup)
+	run_tests(run_tests)
+	write_issue_test(write_issue_test)
+	localize(localize)
+	hypothesize(hypothesize)
+	investigate(investigate)
+	diagnose(diagnose)
+	choose_bugs(choose_bugs)
+	generate_candidates(generate_candidates)
+	evaluate_candidate(evaluate_candidate)
+	select_candidate(select_candidate)
+	validate_patch(validate_patch)
+	apply_and_test(apply_and_test)
+	checkpoint(checkpoint)
+	reflect(reflect)
+	impact(impact)
+	repro_test(repro_test)
+	test_strength(test_strength)
+	report(report)
+	human_review(human_review)
+	open_pr(open_pr)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> setup;
+	apply_and_test -.-> checkpoint;
+	apply_and_test -.-> impact;
+	apply_and_test -.-> reflect;
+	checkpoint -.-> localize;
+	checkpoint -.-> report;
+	choose_bugs -.-> generate_candidates;
+	choose_bugs -.-> report;
+	diagnose --> choose_bugs;
+	evaluate_candidate --> select_candidate;
+	generate_candidates -.-> evaluate_candidate;
+	generate_candidates -.-> reflect;
+	human_review -.-> __end__;
+	human_review -.-> hypothesize;
+	human_review -.-> open_pr;
+	hypothesize --> investigate;
+	impact --> repro_test;
+	investigate -.-> diagnose;
+	investigate -.-> generate_candidates;
+	localize --> hypothesize;
+	reflect -.-> hypothesize;
+	reflect -.-> report;
+	report -.-> __end__;
+	report -.-> human_review;
+	repro_test --> test_strength;
+	run_tests -.-> localize;
+	run_tests -.-> report;
+	run_tests -.-> write_issue_test;
+	select_candidate -.-> reflect;
+	select_candidate -.-> validate_patch;
+	setup -.-> report;
+	setup -.-> run_tests;
+	test_strength --> report;
+	validate_patch -.-> apply_and_test;
+	validate_patch -.-> reflect;
+	write_issue_test -.-> report;
+	write_issue_test -.-> run_tests;
+	open_pr --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
