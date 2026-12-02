@@ -14,3 +14,7 @@ eval/results/
 eval/cases/quixbugs/
 QuixBugs/
 .venv/
+eval/cases/bugsinpy/
+.bugsinpy/
+.bugsinpy_clones/
+.venv310/
