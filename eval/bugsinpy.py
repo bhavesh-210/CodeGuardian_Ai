@@ -172,7 +172,8 @@ def main(argv=None) -> int:
     ap.add_argument("--clones", default=str(Path(tempfile.gettempdir()) / "bugsinpy_clones"))
     ap.add_argument("--install-deps", action="store_true", help="pip install the packages the projects' tests need")
     args = ap.parse_args(argv)
-    bip, out, clones = Path(args.bugsinpy), Path(args.out), Path(args.clones)
+    # absolute paths: pytest runs inside each case folder and must write its report where we read it
+    bip, out, clones = (Path(args.bugsinpy).resolve(), Path(args.out).resolve(), Path(args.clones).resolve())
     out.mkdir(parents=True, exist_ok=True)
     clones.mkdir(parents=True, exist_ok=True)
     kept = 0
