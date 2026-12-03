@@ -14,10 +14,57 @@
       "typeVersion": 2,
       "position": [
         0,
-        300
+        200
       ],
       "id": "webhook:-ask",
       "webhookId": "4c2ccf23-8d97-4d03-a841-a4569c9a564c"
+    },
+    {
+      "parameters": {
+        "public": true,
+        "mode": "webhook",
+        "options": {
+          "responseMode": "lastNode"
+        }
+      },
+      "name": "Chat: ask CodeGuardian",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        420
+      ],
+      "id": "chat:-ask-codeguardian",
+      "webhookId": "12b5e04f-7952-46f8-9c45-20f7a5e67f04"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "q1",
+              "name": "question",
+              "type": "string",
+              "value": "={{ $json.chatInput ?? $json.body.question }}"
+            },
+            {
+              "id": "q2",
+              "name": "via",
+              "type": "string",
+              "value": "={{ $json.chatInput ? 'chat' : 'webhook' }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Question",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        300
+      ],
+      "id": "question"
     },
     {
       "parameters": {
@@ -28,7 +75,7 @@
           "mode": "list",
           "cachedResultName": "codeguardian_kb"
         },
-        "prompt": "={{ $json.body.question }}",
+        "prompt": "={{ $json.question }}",
         "topK": 4,
         "includeDocumentMetadata": true
       },
@@ -36,7 +83,7 @@
       "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
       "typeVersion": 1.3,
       "position": [
-        220,
+        440,
         300
       ],
       "id": "search-knowledge-base",
@@ -50,7 +97,7 @@
       "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
       "typeVersion": 1,
       "position": [
-        220,
+        440,
         520
       ],
       "id": "ollama-embeddings",
@@ -63,13 +110,13 @@
     },
     {
       "parameters": {
-        "jsCode": "// Retrieved chunks -> one grounded prompt (the 'augment' step of RAG).\nconst q = $('Webhook: ask').first().json.body.question;\nconst hits = $input.all().map(i => i.json).filter(h => h.document);\nconst context = hits.map((h, k) => `[${k + 1}] (${h.document.metadata.kind}, run ${h.document.metadata.run_id}, score ${Number(h.score).toFixed(2)})\\n${h.document.pageContent}`).join('\\n\\n');\nconst prompt = `You answer questions about bugs found and fixed by CodeGuardian AI, an autonomous Python debugging agent. Use only the context below, which comes from CodeGuardian's own run results. Always give file:line when the context has it. If the context does not contain the answer, say you don't know.\\n\\nContext:\\n${context || '(empty: nothing has been ingested yet)'}\\n\\nQuestion: ${q}\\nAnswer:`;\nreturn [{ json: { prompt, sources: hits.map(h => ({ kind: h.document.metadata.kind, run_id: h.document.metadata.run_id, score: h.score })) } }];"
+        "jsCode": "// Retrieved chunks -> one grounded prompt (the 'augment' step of RAG).\nconst q = $('Question').first().json.question;\nconst hits = $input.all().map(i => i.json).filter(h => h.document);\nconst context = hits.map((h, k) => `[${k + 1}] (${h.document.metadata.kind}, run ${h.document.metadata.run_id}, score ${Number(h.score).toFixed(2)})\\n${h.document.pageContent}`).join('\\n\\n');\nconst prompt = `You answer questions about bugs found and fixed by CodeGuardian AI, an autonomous Python debugging agent. Use only the context below, which comes from CodeGuardian's own run results. Always give file:line when the context has it. If the context does not contain the answer, say you don't know.\\n\\nContext:\\n${context || '(empty: nothing has been ingested yet)'}\\n\\nQuestion: ${q}\\nAnswer:`;\nreturn [{ json: { prompt, sources: hits.map(h => ({ kind: h.document.metadata.kind, run_id: h.document.metadata.run_id, score: h.score })) } }];"
       },
       "name": "Build grounded prompt",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        440,
+        660,
         300
       ],
       "id": "build-grounded-prompt"
@@ -83,7 +130,7 @@
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.7,
       "position": [
-        660,
+        880,
         300
       ],
       "id": "answer-with-llm"
@@ -99,7 +146,7 @@
       "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
       "typeVersion": 1,
       "position": [
-        660,
+        880,
         520
       ],
       "id": "ollama-chat-model",
@@ -112,22 +159,101 @@
     },
     {
       "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $('Question').first().json.via === 'webhook' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Asked by API?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        300
+      ],
+      "id": "asked-by-api"
+    },
+    {
+      "parameters": {
         "respondWith": "json",
         "options": {},
-        "responseBody": "={{ JSON.stringify({ question: $('Webhook: ask').first().json.body.question, answer: $json.text ?? $json.response ?? $json.output, sources: $('Build grounded prompt').first().json.sources }) }}"
+        "responseBody": "={{ JSON.stringify({ question: $('Question').first().json.question, answer: $json.text ?? $json.response ?? $json.output, sources: $('Build grounded prompt').first().json.sources }) }}"
       },
       "name": "Respond: answer",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        880,
-        300
+        1320,
+        200
       ],
       "id": "respond:-answer"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "r1",
+              "name": "output",
+              "type": "string",
+              "value": "={{ $json.text ?? $json.response }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Chat reply",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1320,
+        420
+      ],
+      "id": "chat-reply"
     }
   ],
   "connections": {
     "Webhook: ask": {
+      "main": [
+        [
+          {
+            "node": "Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chat: ask CodeGuardian": {
+      "main": [
+        [
+          {
+            "node": "Question",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Question": {
       "main": [
         [
           {
@@ -164,7 +290,25 @@
       "main": [
         [
           {
+            "node": "Asked by API?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asked by API?": {
+      "main": [
+        [
+          {
             "node": "Respond: answer",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chat reply",
             "type": "main",
             "index": 0
           }

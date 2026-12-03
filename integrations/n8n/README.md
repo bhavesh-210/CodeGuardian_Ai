@@ -8,7 +8,7 @@ from CodeGuardian's own results. Everything runs locally and for free: n8n, Olla
 | Workflow | Webhook | What it does |
 | --- | --- | --- |
 | `codeguardian_rag_ingest.json` | `POST /webhook/codeguardian-ingest` `{"source": "<project folder or GitHub URL>", "demo": false, "fix": true}` | Starts a CodeGuardian run (`POST /api/runs`), polls `/api/runs/{id}` every 3 s, picks all found bugs when the agent asks (`/review`, skip with `"fix": false`), waits for the proven fix, fetches the agent report, turns bugs, proof checklist, fix and report into documents, splits them (1200 chars, 150 overlap), embeds them with `nomic-embed-text` and stores them in the in-memory vector store `codeguardian_kb`. |
-| `codeguardian_rag_ask.json` | `POST /webhook/codeguardian-ask` `{"question": "..."}` | Retrieves the top 4 chunks for the question, builds a grounded prompt (answer only from the context, give `file:line`, otherwise "I don't know"), answers with `qwen2.5-coder:7b` and returns the answer with its sources. |
+| `codeguardian_rag_ask.json` | `POST /webhook/codeguardian-ask` `{"question": "..."}`, or n8n's chat (**Open chat** in the editor) | Retrieves the top 4 chunks for the question, builds a grounded prompt (answer only from the context, give `file:line`, otherwise "I don't know"), answers with `qwen2.5-coder:7b` and returns the answer with its sources. |
 
 The approve / reject decision stays with the human in the dashboard: the ingest workflow never approves or commits a fix.
 
