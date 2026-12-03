@@ -1,0 +1,202 @@
+{
+  "name": "CodeGuardian RAG 2: ask",
+  "id": "cgRagAsk00000001",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "codeguardian-ask",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook: ask",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        300
+      ],
+      "id": "webhook:-ask",
+      "webhookId": "4c2ccf23-8d97-4d03-a841-a4569c9a564c"
+    },
+    {
+      "parameters": {
+        "mode": "load",
+        "memoryKey": {
+          "__rl": true,
+          "value": "codeguardian_kb",
+          "mode": "list",
+          "cachedResultName": "codeguardian_kb"
+        },
+        "prompt": "={{ $json.body.question }}",
+        "topK": 4,
+        "includeDocumentMetadata": true
+      },
+      "name": "Search knowledge base",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
+      "typeVersion": 1.3,
+      "position": [
+        220,
+        300
+      ],
+      "id": "search-knowledge-base",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "model": "nomic-embed-text:latest"
+      },
+      "name": "Ollama embeddings",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        220,
+        520
+      ],
+      "id": "ollama-embeddings",
+      "credentials": {
+        "ollamaApi": {
+          "id": "cgOllamaLocal01",
+          "name": "Ollama (local)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Retrieved chunks -> one grounded prompt (the 'augment' step of RAG).\nconst q = $('Webhook: ask').first().json.body.question;\nconst hits = $input.all().map(i => i.json).filter(h => h.document);\nconst context = hits.map((h, k) => `[${k + 1}] (${h.document.metadata.kind}, run ${h.document.metadata.run_id}, score ${Number(h.score).toFixed(2)})\\n${h.document.pageContent}`).join('\\n\\n');\nconst prompt = `You answer questions about bugs found and fixed by CodeGuardian AI, an autonomous Python debugging agent. Use only the context below, which comes from CodeGuardian's own run results. Always give file:line when the context has it. If the context does not contain the answer, say you don't know.\\n\\nContext:\\n${context || '(empty: nothing has been ingested yet)'}\\n\\nQuestion: ${q}\\nAnswer:`;\nreturn [{ json: { prompt, sources: hits.map(h => ({ kind: h.document.metadata.kind, run_id: h.document.metadata.run_id, score: h.score })) } }];"
+      },
+      "name": "Build grounded prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        300
+      ],
+      "id": "build-grounded-prompt"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}"
+      },
+      "name": "Answer with LLM",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        660,
+        300
+      ],
+      "id": "answer-with-llm"
+    },
+    {
+      "parameters": {
+        "model": "qwen2.5-coder:7b",
+        "options": {
+          "temperature": 0.1
+        }
+      },
+      "name": "Ollama chat model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOllama",
+      "typeVersion": 1,
+      "position": [
+        660,
+        520
+      ],
+      "id": "ollama-chat-model",
+      "credentials": {
+        "ollamaApi": {
+          "id": "cgOllamaLocal01",
+          "name": "Ollama (local)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "options": {},
+        "responseBody": "={{ JSON.stringify({ question: $('Webhook: ask').first().json.body.question, answer: $json.text ?? $json.response ?? $json.output, sources: $('Build grounded prompt').first().json.sources }) }}"
+      },
+      "name": "Respond: answer",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        300
+      ],
+      "id": "respond:-answer"
+    }
+  ],
+  "connections": {
+    "Webhook: ask": {
+      "main": [
+        [
+          {
+            "node": "Search knowledge base",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search knowledge base": {
+      "main": [
+        [
+          {
+            "node": "Build grounded prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build grounded prompt": {
+      "main": [
+        [
+          {
+            "node": "Answer with LLM",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Answer with LLM": {
+      "main": [
+        [
+          {
+            "node": "Respond: answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Search knowledge base",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama chat model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Answer with LLM",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}

@@ -1,0 +1,455 @@
+{
+  "name": "CodeGuardian RAG 1: ingest runs",
+  "id": "cgRagIngest00001",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "codeguardian-ingest",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Webhook: ingest",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -200,
+        300
+      ],
+      "id": "webhook:-ingest",
+      "webhookId": "53cbff97-ed10-4fc6-8cb3-e5c302b4d21e"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8501/api/runs",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ source: $json.body.source, issue: $json.body.issue || '', demo: $json.body.demo === true, test_only: false, settings: {} }) }}",
+        "options": {}
+      },
+      "name": "Start CodeGuardian run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        20,
+        300
+      ],
+      "id": "start-codeguardian-run"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "name": "Wait 3 s",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ],
+      "id": "wait-3-s",
+      "webhookId": "0f6b1d0e-4a57-4a8e-9a43-9c1c3b6f7a11"
+    },
+    {
+      "parameters": {
+        "url": "=http://127.0.0.1:8501/api/runs/{{ $('Start CodeGuardian run').first().json.id }}",
+        "options": {}
+      },
+      "name": "Get run status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        460,
+        300
+      ],
+      "id": "get-run-status"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.summary.busy }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Still working?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        300
+      ],
+      "id": "still-working"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.summary.waiting_for === 'bugs' && $('Webhook: ingest').first().json.body.fix !== false }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Waiting for bug choice?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        900,
+        400
+      ],
+      "id": "waiting-for-bug-choice"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://127.0.0.1:8501/api/runs/{{ $('Start CodeGuardian run').first().json.id }}/review",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ decision: 'fix', bugs: $json.summary.bugs.map(b => b.id), note: '' }) }}",
+        "options": {}
+      },
+      "name": "Fix all found bugs",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        300
+      ],
+      "id": "fix-all-found-bugs"
+    },
+    {
+      "parameters": {
+        "url": "=http://127.0.0.1:8501/api/runs/{{ $('Start CodeGuardian run').first().json.id }}/report",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "text",
+              "neverError": true
+            }
+          }
+        }
+      },
+      "name": "Get agent report",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        500
+      ],
+      "id": "get-agent-report"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Turn one CodeGuardian run into documents for the knowledge base:\n// one per bug (file, line, cause, evidence), the proof checklist, and the full agent report.\nconst s = $('Get run status').first().json.summary;\nconst runId = $('Start CodeGuardian run').first().json.id;\nconst project = s.source || $('Webhook: ingest').first().json.body.source;\nconst docs = [];\nfor (const b of s.bugs || []) {\n  docs.push({ kind: 'bug', text: [\n    `Project: ${project} (CodeGuardian run ${runId})`,\n    `Bug ${b.id}: ${b.title}`,\n    `Location: ${b.file}:${b.line} in ${b.function}()`,\n    `Code: ${b.code}`,\n    `Cause: ${b.cause}`,\n    `Error: ${b.error}`,\n    `Failing tests: ${(b.tests || []).join(', ')}`,\n    `Evidence: ${(b.evidence || []).join(' | ')}`,\n    `Confidence: ${b.confidence}`,\n  ].join('\\n') });\n}\nif ((s.proof || []).length) {\n  docs.push({ kind: 'proof', text: `Project: ${project} (run ${runId}). Proof checklist for the fix ` +\n    `(failing before: ${s.failing_before}, failing after: ${s.failing_after}):\\n` +\n    s.proof.map(p => `- [${p.status}] ${p.title}: ${p.detail}`).join('\\n') });\n}\nif (s.explanation) docs.push({ kind: 'fix', text: `Project: ${project} (run ${runId}). Root cause and fix: ${s.explanation}\\nChanged files: ${(s.files || []).join(', ')}\\nDiff:\\n${s.diff || ''}` });\nif (s.stop_reason) docs.push({ kind: 'stop', text: `Project: ${project} (run ${runId}). CodeGuardian stopped: ${s.stop_reason}` });\nconst report = $('Get agent report').first().json.data;\nif (typeof report === 'string' && report.length > 20) docs.push({ kind: 'report', text: report });\nreturn docs.map(d => ({ json: { ...d, project, run_id: runId } }));"
+      },
+      "name": "Build documents",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        500
+      ],
+      "id": "build-documents"
+    },
+    {
+      "parameters": {
+        "mode": "insert",
+        "memoryKey": {
+          "__rl": true,
+          "value": "codeguardian_kb",
+          "mode": "list",
+          "cachedResultName": "codeguardian_kb"
+        },
+        "clearStore": false
+      },
+      "name": "Knowledge base (insert)",
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreInMemory",
+      "typeVersion": 1.3,
+      "position": [
+        1560,
+        500
+      ],
+      "id": "knowledge-base-(insert)"
+    },
+    {
+      "parameters": {
+        "model": "nomic-embed-text:latest"
+      },
+      "name": "Ollama embeddings",
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOllama",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        720
+      ],
+      "id": "ollama-embeddings",
+      "credentials": {
+        "ollamaApi": {
+          "id": "cgOllamaLocal01",
+          "name": "Ollama (local)"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsonMode": "expressionData",
+        "jsonData": "={{ $json.text }}",
+        "textSplittingMode": "custom",
+        "options": {
+          "metadata": {
+            "metadataValues": [
+              {
+                "name": "project",
+                "value": "={{ $json.project }}"
+              },
+              {
+                "name": "run_id",
+                "value": "={{ $json.run_id }}"
+              },
+              {
+                "name": "kind",
+                "value": "={{ $json.kind }}"
+              }
+            ]
+          }
+        }
+      },
+      "name": "Document loader",
+      "type": "@n8n/n8n-nodes-langchain.documentDefaultDataLoader",
+      "typeVersion": 1.1,
+      "position": [
+        1680,
+        720
+      ],
+      "id": "document-loader"
+    },
+    {
+      "parameters": {
+        "chunkSize": 1200,
+        "chunkOverlap": 150,
+        "options": {}
+      },
+      "name": "Split text",
+      "type": "@n8n/n8n-nodes-langchain.textSplitterRecursiveCharacterTextSplitter",
+      "typeVersion": 1,
+      "position": [
+        1760,
+        900
+      ],
+      "id": "split-text"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "options": {},
+        "responseBody": "={{ JSON.stringify({ run_id: $('Start CodeGuardian run').first().json.id, status: $('Get run status').first().json.summary.status, bugs_found: ($('Get run status').first().json.summary.bugs || []).length, documents: $('Build documents').all().length, chunks: $input.all().length }) }}"
+      },
+      "name": "Respond: indexed",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1780,
+        500
+      ],
+      "id": "respond:-indexed"
+    }
+  ],
+  "connections": {
+    "Webhook: ingest": {
+      "main": [
+        [
+          {
+            "node": "Start CodeGuardian run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start CodeGuardian run": {
+      "main": [
+        [
+          {
+            "node": "Wait 3 s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 3 s": {
+      "main": [
+        [
+          {
+            "node": "Get run status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get run status": {
+      "main": [
+        [
+          {
+            "node": "Still working?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Still working?": {
+      "main": [
+        [
+          {
+            "node": "Wait 3 s",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Waiting for bug choice?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Waiting for bug choice?": {
+      "main": [
+        [
+          {
+            "node": "Fix all found bugs",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get agent report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fix all found bugs": {
+      "main": [
+        [
+          {
+            "node": "Wait 3 s",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get agent report": {
+      "main": [
+        [
+          {
+            "node": "Build documents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build documents": {
+      "main": [
+        [
+          {
+            "node": "Knowledge base (insert)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Knowledge base (insert)": {
+      "main": [
+        [
+          {
+            "node": "Respond: indexed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ollama embeddings": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Knowledge base (insert)",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Document loader": {
+      "ai_document": [
+        [
+          {
+            "node": "Knowledge base (insert)",
+            "type": "ai_document",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split text": {
+      "ai_textSplitter": [
+        [
+          {
+            "node": "Document loader",
+            "type": "ai_textSplitter",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false,
+  "pinData": {}
+}
