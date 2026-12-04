@@ -51,6 +51,13 @@
               <textarea id="issue" rows="3" placeholder="slugify('Hello  World') returns 'hello--world' with a double hyphen."></textarea>
               <p class="hint">The agent writes a test that reproduces this bug first, then fixes it.</p>
             </details>
+            <details class="issue" id="testsBox">
+              <summary>Big or older project? Choose which tests to run</summary>
+              <label for="testPaths" class="sr-only">Tests to run</label>
+              <input id="testPaths" type="text" autocomplete="off" spellcheck="false"
+                     placeholder="tests/unit   or   mypkg/tests/test_core.py">
+              <p class="hint">Folders or files, separated by spaces. Leave empty to run the whole test suite.</p>
+            </details>
             <p class="form-error" id="formError" role="alert" hidden></p>
           </form>
         </div>

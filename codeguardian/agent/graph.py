@@ -483,7 +483,12 @@ def build_graph(llm: BaseLLM, cfg: Settings | None = None, auto_approve: bool = 
         if attempt["failing_after"] != -1 and attempt["failing_after"] < len(state["targets"]):
             allowed = max(allowed, cfg.hard_max_attempts)  # making progress: allow one extra try
         sigs = [tuple(sorted(a.get("signatures", []))) for a in attempts if a.get("signatures")]
-        if len(sigs) >= 2 and sigs[-1] == sigs[-2] and len(attempts) >= 2 and attempts[-2].get("signatures"):
+        if attempt["outcome"] == "LLM call failed":
+            # no model answered (rate limit, timeout, no connection): more attempts would fail the same way
+            stop_reason = ("No AI model answered (free-tier limit, timeout or no connection), so no fix was "
+                           "written and your code is unchanged. Wait a minute and try again, or add a fallback "
+                           "model (GROQ_API_KEY, or start Ollama). Details: " + attempt["details"][:300])
+        elif len(sigs) >= 2 and sigs[-1] == sigs[-2] and len(attempts) >= 2 and attempts[-2].get("signatures"):
             stop_reason = "The same error appeared twice in a row; the agent is stuck."
         elif n >= allowed:
             stop_reason = f"Used all {n} attempts without a fix that passes every check."

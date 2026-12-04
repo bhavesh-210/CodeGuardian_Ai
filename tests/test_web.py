@@ -34,7 +34,8 @@ def _wait(run_id, until, timeout=180):
 
 def test_config_lists_examples_and_providers():
     cfg = client.get("/api/config").json()
-    assert {e["id"] for e in cfg["examples"]} == {"shop", "issue", "conflict", "missing"}
+    ids = {e["id"] for e in cfg["examples"]}
+    assert {"shop", "issue", "conflict", "missing"} <= ids <= {"shop", "issue", "conflict", "missing", "thefuck", "tqdm"}
     assert all(Path(e["path"]).is_dir() for e in cfg["examples"])
     assert "slugify" in next(e for e in cfg["examples"] if e["id"] == "issue")["issue"]
     assert [p["name"] for p in cfg["providers"]] == ["Gemini", "Groq", "Ollama"]
@@ -134,3 +135,30 @@ def test_stop_reason_is_made_readable():
            "tests/test_x.py: ImportError while importing...\nE   ModuleNotFoundError: No module named 'fancy'\n")
     short, detail = explain_stop(raw)
     assert "ModuleNotFoundError: No module named 'fancy'" in short and detail == raw
+
+
+def test_proof_does_not_fail_for_bugs_the_user_chose_not_to_fix():
+    from codeguardian.web.summary import proof
+    after = {"passed": ["t::a", "t::b"], "failed": ["t::go"], "skipped": [], "complete": True}
+    state = {"baseline": {"failed": ["t::go", "t::pip"]}, "after": after, "deferred": ["t::go"],
+             "impact": [{"status": "ok", "outputs_changed": 0, "previously_ok": 0, "crashes_fixed": 0, "new_crashes": 0}],
+             "mutation": {"total": 0, "killed": 0, "score": 0, "inconclusive": 0}}
+    items = {i["title"]: i for i in proof(state)}
+    assert items["Test suite verified"]["status"] == "pass"
+    assert "chose not to fix" in items["Test suite verified"]["detail"]
+    assert items["Side effects not measured"]["status"] == "info"       # not a green "0 of 0"
+    assert items["Test strength not measured"]["status"] == "info"
+    state["after"] = {**after, "failed": ["t::go", "t::pip"]}
+    assert proof(state)[0]["title"] == "Test verification failed"
+
+
+def test_real_bug_sample_appears_only_when_its_cases_exist(monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    for ex in server.EXAMPLES:
+        if not ex.get("optional"):
+            (tmp_path / ex["path"]).mkdir(parents=True, exist_ok=True)
+    ids = [e["id"] for e in TestClient(server.app).get("/api/config").json()["examples"]]
+    assert "thefuck" not in ids and "shop" in ids
+    (tmp_path / "eval/cases/bugsinpy/thefuck-1").mkdir(parents=True)
+    real = next(e for e in TestClient(server.app).get("/api/config").json()["examples"] if e["id"] == "thefuck")
+    assert real["tests"] == "tests/rules" and real["install"] is False

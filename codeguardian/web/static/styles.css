@@ -163,6 +163,9 @@ textarea { resize: vertical; min-height: 72px; }
 .cell.flip { animation: flip .5s ease-out; }
 @keyframes flip { 40% { transform: scale(.7); } }
 .bench-grid.live .cell { cursor: help; }
+.bench-grid.dense { grid-template-columns: repeat(auto-fill, minmax(8px, 1fr)); gap: 2px; }
+.bench-grid.dense .cell { border-radius: 2px; }
+.bench-grid.dense .cell.fail { outline: 2px solid #F08A8A; outline-offset: 1px; z-index: 1; }
 .bench-grid.labeled { grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
 .bench-grid.labeled .cell { aspect-ratio: auto; min-height: 46px; padding: 0 12px; border-radius: 8px; display: flex; align-items: center; gap: 9px;
   font: 600 14px/1.2 var(--text); color: #fff; overflow: hidden; }

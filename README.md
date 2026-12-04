@@ -68,7 +68,18 @@ there; `--auto-approve` (and the CI bot) fix all of them.
 **Large repositories.** When a suite has more than 150 tests (`CG_FOCUS_THRESHOLD`), candidate fixes and
 mutants are screened with the related tests only (the failing tests' files and test files that import a
 changed module), and the full suite runs once on the chosen fix. `--tests` / `CG_TEST_PATHS` limits the
-run to part of the suite.
+run to part of the suite (in the web app: **Big or older project? Choose which tests to run**).
+
+**Real bugs in the web app.** After `eval/run_real_bugs.command` has built the BugsInPy cases, the web app
+shows two more samples: *Real bug: thefuck* (1,431 tests; pick the pip rule bug, the other failing test only
+needs Go installed) and *Real bug: tqdm*. These 2019 projects need Python 3.10, so start the app with
+`start_dashboard_py310.command`. Compare the agent's fix with the developers' own in
+`.bugsinpy/projects/<project>/bugs/<n>/bug_patch.txt`.
+
+**Speed and free-tier limits.** Every cloud request has a timeout (`CG_LLM_TIMEOUT`, 60 s), and a model that
+is rate-limited, times out or is down is skipped for a while instead of being waited for on every call.
+`GEMINI_MODEL` can list fallbacks (`gemini-3.8-flash,gemini-3.5-flash,gemini-3.5-flash-lite`). When no model
+answers at all, the run stops at once with that reason instead of using up its attempts.
 
 The CLI pauses before committing: `y` approves, `n` rejects, `r` sends the agent back with your note.
 Use **Run tests only** in the dashboard to inspect test results and download the report without a model.

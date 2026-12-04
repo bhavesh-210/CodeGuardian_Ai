@@ -20,8 +20,8 @@ def test_no_keys_gives_clear_error():
 
 
 def test_provider_order_and_ollama():
-    llm = OpenAICompatLLM(Settings(gemini_api_key="g", groq_api_key="", ollama_model="qwen2.5-coder:7b",
-                                   providers="ollama,gemini"))
+    llm = OpenAICompatLLM(Settings(gemini_api_key="g", gemini_model="gemini-3.5-flash", groq_api_key="",
+                                   ollama_model="qwen2.5-coder:7b", providers="ollama,gemini"))
     assert [p[0] for p in llm.providers] == ["ollama", "gemini"]
     assert llm.providers[0][2] == "qwen2.5-coder:7b"
     only_local = OpenAICompatLLM(Settings(gemini_api_key="", groq_api_key="", ollama_model="qwen2.5-coder:7b"))
@@ -78,3 +78,38 @@ def test_gemini_3_requests_carry_no_temperature():
     llm.providers = llm.providers[1:]
     llm.complete("x", "s", "u", 0.7)
     assert sent[1]["temperature"] == 0.7
+
+
+def test_several_gemini_models_and_cooldown_after_failure():
+    OpenAICompatLLM.cooldown.clear()
+    llm = OpenAICompatLLM(Settings(gemini_api_key="g", gemini_model="gemini-a,gemini-b", groq_api_key="",
+                                   ollama_model=""), retries=0)
+    assert [p[2] for p in llm.providers] == ["gemini-a", "gemini-b"]
+    slow = _FakeClient(fail_with="Request timed out.")
+    llm.providers = [("gemini", slow, "gemini-a"), ("gemini", _FakeClient(text="from b"), "gemini-b")]
+    assert llm.complete("x", "s", "u") == "from b"
+    calls = []
+    slow.chat.completions.create = lambda **kw: calls.append(kw)
+    assert llm.complete("x", "s", "u") == "from b" and calls == []   # the timed-out model is skipped
+    OpenAICompatLLM.cooldown.clear()
+
+
+def test_rate_limited_provider_is_retried_after_its_delay_not_dropped(monkeypatch):
+    OpenAICompatLLM.cooldown.clear()
+    import codeguardian.llm as llm_mod
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda s: None)
+    llm = OpenAICompatLLM(Settings(gemini_api_key="g", gemini_model="gemini-a", groq_api_key="",
+                                   ollama_model="local"), retries=1)
+    answers = iter([RuntimeError("Error code: 429 - quota exceeded, please retry in 3s"), "late answer"])
+
+    def create(**kw):
+        a = next(answers)
+        if isinstance(a, Exception):
+            raise a
+        return SimpleNamespace(usage=None, choices=[SimpleNamespace(message=SimpleNamespace(content=a))])
+
+    gem = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    llm.providers = [("gemini", gem, "gemini-a"), ("ollama", _FakeClient(fail_with="Connection error."), "local")]
+    assert llm.complete("x", "s", "u") == "late answer"
+    # next call: the rate-limited model is still tried (last), never dropped
+    OpenAICompatLLM.cooldown.clear()

@@ -12,6 +12,7 @@ API (all JSON, local only):
 """
 from __future__ import annotations
 
+import sys
 import threading
 import traceback
 import uuid
@@ -33,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[2]
 STATIC = Path(__file__).with_name("static")
 EXAMPLES = [
     {"id": "shop", "title": "Online shop", "path": "examples/shop", "demo": True,
-     "desc": "Two bugs across three files: a discount off by one and a crash on unknown items.",
+     "desc": "Two bugs in two files: a discount off by one and a crash on unknown items.",
      "expect": "Fixes all 4 failing tests and shows the proof.", "preview": "ppfpffppf"},
     {"id": "issue", "title": "Bug report only", "path": "examples/issue_demo", "issue_file": "ISSUE.md",
      "desc": "No test fails yet. You describe the bug in words.",
@@ -44,6 +45,20 @@ EXAMPLES = [
     {"id": "missing", "title": "Missing package", "path": "examples/unsolvable_missing_dep", "demo": True,
      "desc": "The code imports a package that doesn't exist.",
      "expect": "Stops straight away without calling the model.", "preview": "?"},
+    # A real bug from a real open-source project (BugsInPy). Shown only after eval/run_real_bugs.command
+    # has built the cases; old tqdm needs Python 3.10, so start the web app with .venv310 for it.
+    {"id": "thefuck", "title": "Real bug: thefuck", "path": "eval/cases/bugsinpy/thefuck-1", "tests": "tests/rules",
+     "install": False, "optional": True, "python": (3, 10),
+     "desc": "thefuck, the open-source tool that corrects mistyped shell commands (15,000 lines, 1,431 tests), "
+             "one commit before its developers fixed a real bug.",
+     "expect": "Lists 2 failing tests. Pick the pip rule bug: the other fails only because Go isn't installed. "
+               "Compare the fix with the developers' own (BugsInPy thefuck #1).",
+     "preview": "pppppppppppff"},
+    {"id": "tqdm", "title": "Real bug: tqdm", "path": "eval/cases/bugsinpy/tqdm-3", "tests": "tqdm/tests/tests_tqdm.py",
+     "install": False, "optional": True, "python": (3, 10),
+     "desc": "tqdm, the progress-bar library (6,000 lines, 27 files), one commit before its developers fixed a real bug.",
+     "expect": "Finds the bug in tqdm/_tqdm.py and proves the fix. Compare with the developers' own fix (BugsInPy tqdm #3).",
+     "preview": "ppppppppf"},
 ]
 
 
@@ -55,6 +70,7 @@ class RunSettings(BaseModel):
     bisect: bool | None = None
     repro_tests: bool | None = None
     mutation: bool | None = None
+    test_paths: str | None = None   # e.g. "tests/unit" or "tqdm/tests/tests_tqdm.py" (space-separated)
     install_deps: bool = True
 
 
@@ -136,8 +152,10 @@ app = FastAPI(title="CodeGuardian", docs_url=None, redoc_url=None)
 
 def _providers(cfg: Settings) -> list[dict]:
     return [
-        {"name": "Gemini", "model": cfg.gemini_model, "ready": bool(cfg.gemini_api_key)},
-        {"name": "Groq", "model": cfg.groq_model, "ready": bool(cfg.groq_api_key)},
+        {"name": "Gemini", "model": cfg.gemini_model.split(",")[0], "fallbacks": cfg.gemini_model.split(",")[1:],
+         "ready": bool(cfg.gemini_api_key)},
+        {"name": "Groq", "model": cfg.groq_model.split(",")[0], "fallbacks": cfg.groq_model.split(",")[1:],
+         "ready": bool(cfg.groq_api_key)},
         {"name": "Ollama", "model": cfg.ollama_model or "not set", "ready": bool(cfg.ollama_model), "local": True},
     ]
 
@@ -147,7 +165,13 @@ def config() -> dict:
     cfg = default_settings
     examples = []
     for ex in EXAMPLES:
-        item = {**ex, "path": str(ROOT / ex["path"])}
+        if ex.get("optional") and not (ROOT / ex["path"]).is_dir():
+            continue
+        item = {k: v for k, v in ex.items() if k not in ("optional", "python")}
+        item["path"] = str(ROOT / ex["path"])
+        if ex.get("python") and sys.version_info[:2] > ex["python"]:
+            item["needs"] = (f"Needs Python {ex['python'][0]}.{ex['python'][1]}: this app runs on "
+                             f"{sys.version_info.major}.{sys.version_info.minor}. Start it with start_dashboard_py310.command.")
         if ex.get("issue_file"):
             f = ROOT / ex["path"] / ex["issue_file"]
             item["issue"] = f.read_text().strip() if f.exists() else ""
@@ -172,6 +196,8 @@ def start_run(req: StartRun) -> dict:
         src = str(path)
     s = req.settings
     overrides = {k: v for k, v in s.model_dump().items() if v is not None and k != "install_deps"}
+    if "test_paths" in overrides:
+        overrides["test_paths"] = " ".join(overrides["test_paths"].replace(",", " ").split())
     cfg = replace(default_settings, **overrides)
     if s.max_attempts:
         cfg = replace(cfg, hard_max_attempts=s.max_attempts + 1)
@@ -255,7 +281,17 @@ def patch(run_id: str):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC / "index.html")
+    return FileResponse(STATIC / "index.html", headers=NO_CACHE)
 
 
-app.mount("/static", StaticFiles(directory=STATIC), name="static")
+class _FreshStatic(StaticFiles):
+    """Always revalidate, so the browser never runs an old app.js after an update."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(NO_CACHE)
+        return response
+
+
+NO_CACHE = {"Cache-Control": "no-cache"}
+app.mount("/static", _FreshStatic(directory=STATIC), name="static")

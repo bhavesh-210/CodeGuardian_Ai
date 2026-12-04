@@ -59,6 +59,7 @@ function readSettings() {
     probes: fast ? false : $("optProbes").checked, bisect: $("optBisect").checked,
     repro_tests: fast ? false : $("optRepro").checked, mutation: fast ? false : $("optMutation").checked,
     install_deps: $("optInstall").checked,
+    test_paths: $("testPaths").value.trim() || undefined,
   };
 }
 function applyFast() {
@@ -117,11 +118,16 @@ async function loadConfig() {
   $("optInstall").checked = s.install ?? true;
   applyFast();
   const pill = $("modelPill");
-  if (ready.length) { pill.classList.add("ready"); $("modelText").textContent = `${ready[0].name}: ${ready[0].model}`; }
+  if (ready.length) {
+    pill.classList.add("ready");
+    $("modelText").textContent = `${ready[0].name}: ${ready[0].model}`;
+    const backups = ready.flatMap((p, i) => [...(i ? [p.model] : []), ...(p.fallbacks || [])]);
+    pill.title = backups.length ? `Falls back to ${backups.join(", ")} if it is busy` : "";
+  }
   else { pill.classList.add("missing"); $("modelText").textContent = "No model set up"; }
   $("providers").innerHTML = CONFIG.providers.map((p) => `
     <li class="${p.ready ? "ready" : ""}"><span class="lamp" aria-hidden="true"></span>
-      <span>${esc(p.name)}${p.local ? " (on this computer)" : ""}</span>${p.ready ? ` <code>${esc(p.model)}</code>` : ""}
+      <span>${esc(p.name)}${p.local ? " (on this computer)" : ""}</span>${p.ready ? ` <code>${esc([p.model, ...(p.fallbacks || [])].join(", "))}</code>` : ""}
       <span class="state">${p.ready ? "Ready" : "Not set up"}</span></li>`).join("");
   if (!$("source").value) $("source").value = CONFIG.examples[0].path;
   renderSamples();
@@ -141,12 +147,12 @@ function renderSamples() {
     : "No model is set up, so two samples run offline. The other two need a model (see Settings).";
   $("samples").innerHTML = CONFIG.examples.map((ex, i) => {
     const offline = ex.demo && (!hasModel || (demoOn && ex.id === "shop"));
-    const blocked = !hasModel && !ex.demo;
-    const legend = { shop: "9 tests, 4 failing", issue: "2 tests pass, 1 to write", conflict: "2 tests, 1 failing", missing: "Tests can't load" }[ex.id] || "";
+    const blocked = (!hasModel && !ex.demo) || !!ex.needs;
+    const legend = { shop: "9 tests, 4 failing", issue: "2 tests pass, 1 to write", conflict: "2 tests, 1 failing", missing: "Tests can't load", thefuck: "1,431 tests, 2 failing", tqdm: "55 tests, 1 failing" }[ex.id] || "";
     return `<li class="sample">
       <div class="sample-cells" role="img" aria-label="${esc(legend)}" title="${esc(legend)}">${previewCells(ex.preview || "")}</div>
       <div><h3>${esc(ex.title)}</h3><p>${esc(ex.desc)}</p>
-        ${offline ? '<span class="note">Runs offline, no model needed</span>' : blocked ? '<span class="note off">Needs a model</span>' : ""}</div>
+        ${ex.needs ? `<span class="note off">${esc(ex.needs)}</span>` : offline ? '<span class="note">Runs offline, no model needed</span>' : blocked ? '<span class="note off">Needs a model</span>' : ""}</div>
       <p class="expect"><small>What you'll see</small>${esc(ex.expect)}</p>
       <button class="${i === 0 ? "start" : "plain"}" type="button" data-ex="${i}" ${blocked ? "disabled" : ""}>Run sample</button>
     </li>`;
@@ -156,9 +162,20 @@ function renderSamples() {
     $("source").value = ex.path;
     $("issue").value = ex.issue || "";
     if (ex.issue) $("issueBox").open = true;
-    startRun({ demo: !!ex.demo && (!CONFIG.has_model || ($("optDemo").checked && ex.id === "shop") || ex.id === "missing") });
+    $("testPaths").value = ex.tests || "";
+    $("testsBox").open = !!ex.tests;
+    $("source").dataset.sample = "1";   // typing another folder clears what the sample filled in
+    startRun({ demo: !!ex.demo && (!CONFIG.has_model || ($("optDemo").checked && ex.id === "shop") || ex.id === "missing"),
+               install: ex.install });
   }));
 }
+
+$("source").addEventListener("input", () => {
+  if (!$("source").dataset.sample) return;
+  delete $("source").dataset.sample;
+  $("issue").value = ""; $("testPaths").value = "";
+  $("issueBox").open = $("testsBox").open = false;
+});
 
 /* ================= start a run ================= */
 function showFormError(msg, offerDemo) {
@@ -170,7 +187,7 @@ function showFormError(msg, offerDemo) {
   });
 }
 
-async function startRun({ demo, testOnly = false } = {}) {
+async function startRun({ demo, testOnly = false, install } = {}) {
   $("formError").hidden = true;
   const source = $("source").value.trim();
   const isShop = CONFIG && source === CONFIG.examples[0].path;
@@ -179,7 +196,7 @@ async function startRun({ demo, testOnly = false } = {}) {
   try {
     const res = await fetch("/api/runs", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ source, issue: testOnly ? "" : $("issue").value, demo: useDemo,
-        test_only: testOnly, settings: readSettings() }) });
+        test_only: testOnly, settings: { ...readSettings(), ...(install === undefined ? {} : { install_deps: install }) } }) });
     const data = await res.json();
     if (!res.ok) { showFormError(data.detail || "Could not start the run.", /No model/.test(data.detail || "")); return; }
     openRun(data.id, source);
@@ -253,6 +270,7 @@ function renderBench(s) {
   // small suites get named tiles, so you can see which tests went green; big suites get compact cells
   const labeled = tests.length <= 30;
   grid.classList.toggle("labeled", labeled);
+  grid.classList.toggle("dense", tests.length > 200);   // big real projects: keep the bench a few rows tall
   tests.forEach((t) => {
     const state = t.after || t.before;
     let li = grid.querySelector(`[data-name="${CSS.escape(t.name)}"]`);
@@ -423,7 +441,10 @@ function render(s) {
   if (hasScore) {
     $("scoreBefore").textContent = s.failing_before;
     $("scoreAfter").textContent = s.failing_after ?? "–";
-    $("scoreAfter").parentElement.classList.toggle("good", s.failing_after === 0);
+    const skipped = (s.deferred || []).length;   // tests of bugs the user chose not to fix
+    const onlySkipped = s.failing_after > 0 && s.failing_after <= skipped;
+    $("scoreAfter").parentElement.classList.toggle("good", s.failing_after === 0 || onlySkipped);
+    $("scoreAfter").nextElementSibling.textContent = onlySkipped ? "failing after: not picked to fix" : "failing after";
   }
   const meta = [];
   if (s.attempts) meta.push(`${s.attempts} attempt${s.attempts > 1 ? "s" : ""}`);

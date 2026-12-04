@@ -22,16 +22,20 @@ def proof(state: dict) -> list[dict]:
     if after:
         result = TestResult.from_dict(after)
         remaining = set(result.failed)
-        if not result.complete or (remaining - set(state.get("flaky", {}))):
+        deferred = remaining & set(state.get("deferred", []))   # bugs the user chose not to fix this time
+        if not result.complete or (remaining - set(state.get("flaky", {})) - deferred):
             status, title = "fail", "Test verification failed"
-        elif remaining:
+        elif remaining - deferred:
             status, title = "warn", "Known flaky tests still fail"
         elif len(result.passed) == result.total:
             status, title = "pass", "Every test passes"
         else:
             status, title = "pass", "Test suite verified"
-        items.append({"status": status, "title": title, "detail": f"{result.counts()}. "
-                      f"{len(base.get('failed', []))} were failing before the fix."})
+        detail = f"{result.counts()}. {len(base.get('failed', []))} were failing before the fix."
+        if deferred:
+            n = len(deferred)
+            detail += f" Still failing: {n} test{'s' if n != 1 else ''} for the bug{'s' if n != 1 else ''} you chose not to fix."
+        items.append({"status": status, "title": title, "detail": detail})
     lines = sum(diff_stats(source_only(state.get("candidate_diff", ""))))
     items.append({"status": "pass", "title": "No cheating",
                   "detail": f"Tests untouched, nothing that passed broke, {lines} lines changed."})
@@ -47,9 +51,14 @@ def proof(state: dict) -> list[dict]:
         seen = sum(i["previously_ok"] for i in imp)
         fixed = sum(i["crashes_fixed"] for i in imp)
         new = sum(i["new_crashes"] for i in imp)
-        items.append({"status": "pass" if new == 0 else "fail", "title": "Changes only what it should",
-                      "detail": f"Output changed on {changed} of {seen} inputs that worked before; "
-                                f"{fixed} crashes fixed, {new} new."})
+        if seen or fixed or new:
+            items.append({"status": "pass" if new == 0 else "fail", "title": "Changes only what it should",
+                          "detail": f"Output changed on {changed} of {seen} inputs that worked before; "
+                                    f"{fixed} crashes fixed, {new} new."})
+        else:
+            items.append({"status": "info", "title": "Side effects not measured",
+                          "detail": "Random inputs could not call the changed function in a useful way, "
+                                    "so old and new code were not compared. The full test suite still ran."})
     repro = state.get("repro") or {}
     if repro.get("status") == "added":
         items.append({"status": "pass", "title": "Guarded against regressions",
@@ -60,6 +69,10 @@ def proof(state: dict) -> list[dict]:
     if mut.get("total"):
         items.append({"status": "pass" if mut["score"] >= 0.5 else "warn", "title": "Tests are strong enough",
                       "detail": f"They caught {mut['killed']} of {mut['total']} bugs planted in the fixed lines."})
+    elif mut:
+        items.append({"status": "info", "title": "Test strength not measured",
+                      "detail": "The mutation check could not finish for any planted bug." if mut.get("inconclusive")
+                                else "The changed lines gave no place to plant a bug (for example, only a pattern changed)."})
     origin = state.get("origin") or {}
     if origin.get("found"):
         items.append({"status": "info", "title": "Origin found",

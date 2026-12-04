@@ -32,15 +32,17 @@ RETIRED_MODELS = {"gemini-2.5-flash": "gemini-3.8-flash", "gemini-2.5-pro": "gem
 
 
 def _model(name: str, default: str) -> str:
+    """One model name, or several separated by commas (later ones are fallbacks)."""
     value = os.environ.get(name, "").strip() or default
-    return RETIRED_MODELS.get(value, value)
+    names = [RETIRED_MODELS.get(m.strip(), m.strip()) for m in value.split(",") if m.strip()]
+    return ",".join(dict.fromkeys(names))
 
 
 @dataclass
 class Settings:
     # LLM providers (both free tiers, both OpenAI-compatible)
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
-    gemini_model: str = field(default_factory=lambda: _model("GEMINI_MODEL", "gemini-3.8-flash"))
+    gemini_model: str = field(default_factory=lambda: _model("GEMINI_MODEL", "gemini-3.8-flash,gemini-3.5-flash,gemini-3.5-flash-lite"))
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai/"
     groq_api_key: str = field(default_factory=lambda: os.environ.get("GROQ_API_KEY", ""))
     groq_model: str = field(default_factory=lambda: _model("GROQ_MODEL", "openai/gpt-oss-120b"))
@@ -50,6 +52,8 @@ class Settings:
     ollama_base_url: str = field(default_factory=lambda: os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434/v1"))
     # order to try providers in; unknown or unconfigured ones are skipped
     providers: str = field(default_factory=lambda: os.environ.get("CG_PROVIDERS", "gemini,groq,ollama"))
+    # seconds to wait for one answer from a cloud model before falling back to the next one
+    llm_timeout: int = field(default_factory=lambda: _int("CG_LLM_TIMEOUT", 60))
 
     # GitHub (only needed to open Pull Requests)
     github_token: str = field(default_factory=lambda: os.environ.get("GITHUB_TOKEN", ""))
