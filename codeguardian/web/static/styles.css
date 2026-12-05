@@ -137,8 +137,15 @@ textarea { resize: vertical; min-height: 72px; }
 .runbox-row { display: flex; gap: 10px; align-items: stretch; margin-top: 10px; }
 .runbox input { min-height: 52px; font-family: var(--mono); font-size: 13.5px; }
 .issue { margin-top: 12px; }
-.issue summary, .retry summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--ink-2); min-height: 32px; display: inline-flex; align-items: center; text-decoration: underline; text-decoration-color: var(--signal); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+.issue summary, .retry summary { cursor: pointer; font-weight: 600; font-size: 14px; color: var(--ink-2); min-height: 32px; display: inline-flex; align-items: center; gap: 6px; text-decoration: none; transition: color .15s; }
 .issue summary:hover, .retry summary:hover { color: var(--ink); }
+.issue summary::-webkit-details-marker, .retry summary::-webkit-details-marker { display: none; }
+.issue summary::before, .retry summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; margin-right: 2px; }
+.issue[open] summary::before, .retry[open] summary::before { transform: rotate(45deg); }
+.issue summary:hover, .retry summary:hover { color: var(--ink); }
+.issue summary::-webkit-details-marker, .retry summary::-webkit-details-marker { display: none; }
+.issue summary::before, .retry summary::before { content: ""; width: 6px; height: 6px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .15s; margin-right: 2px; }
+.issue[open] summary::before, .retry[open] summary::before { transform: rotate(45deg); }
 .issue textarea, .retry textarea { margin-top: 10px; }
 .form-error { margin-top: 12px; padding: 10px 12px; border-radius: 10px; background: var(--fail-soft); color: var(--fail); font-weight: 500; font-size: 14px; }
 .form-error button { margin-left: 4px; padding: 0; border: 0; background: none; color: inherit; font-weight: 700; text-decoration: underline; cursor: pointer; }
@@ -229,7 +236,7 @@ textarea { resize: vertical; min-height: 72px; }
 .ev > details > summary, .ev > .ev-row { list-style: none; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 12px; align-items: start; padding: 14px 2px; }
 .ev > details > summary { cursor: pointer; }
 .ev > details > summary::-webkit-details-marker { display: none; }
-.ev > details > summary:hover .ev-title { text-decoration: underline; text-decoration-color: var(--signal); text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.ev > details > summary:hover .ev-title { color: var(--signal); }
 .ev-icon { width: 30px; height: 30px; display: grid; place-items: center; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); }
 .ev-icon svg { width: 16px; height: 16px; }
 .ev.good .ev-icon { background: var(--pass); border-color: var(--pass); color: #fff; }

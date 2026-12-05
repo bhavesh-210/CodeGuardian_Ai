@@ -162,3 +162,16 @@ def test_real_bug_sample_appears_only_when_its_cases_exist(monkeypatch, tmp_path
     (tmp_path / "eval/cases/bugsinpy/thefuck-1").mkdir(parents=True)
     real = next(e for e in TestClient(server.app).get("/api/config").json()["examples"] if e["id"] == "thefuck")
     assert real["tests"] == "tests/rules" and real["install"] is False
+
+
+def test_hosted_mode_needs_the_access_code_and_refuses_server_folders(monkeypatch):
+    monkeypatch.setenv("CG_HOSTED", "1")
+    monkeypatch.setenv("CG_ACCESS_CODE", "s3cret")
+    web = TestClient(server.app)
+    assert web.get("/api/config").status_code == 401
+    assert web.get("/", follow_redirects=False).headers["location"] == "/login"
+    assert web.post("/login", data={"code": "wrong"}).status_code == 401
+    assert web.post("/login", data={"code": "s3cret"}, follow_redirects=False).status_code == 303
+    assert web.get("/api/config").json()["hosted"] is True
+    for src in ["/etc", str(server.ROOT), "https://example.com/a/b", "https://github.com/a/b; rm -rf /"]:
+        assert web.post("/api/runs", json={"source": src}).status_code == 400, src

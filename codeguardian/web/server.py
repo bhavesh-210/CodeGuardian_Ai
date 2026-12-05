@@ -12,6 +12,10 @@ API (all JSON, local only):
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
+import os
+import re
 import sys
 import threading
 import traceback
@@ -19,8 +23,8 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi import FastAPI, Form, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 from pydantic import BaseModel
@@ -149,6 +153,63 @@ class Run:
 RUNS: dict[str, Run] = {}
 app = FastAPI(title="CodeGuardian", docs_url=None, redoc_url=None)
 
+# ---------------------------------------------------------------- hosted mode (e.g. a Hugging Face Space)
+# CG_HOSTED=1        visitors may only run the bundled samples or public GitHub repos, never a server folder,
+#                    and at most CG_MAX_RUNS runs work at the same time
+# CG_ACCESS_CODE=..  every page and API call needs this code first (stored as a cookie after /login)
+GITHUB_URL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+?(\.git)?/?$")
+
+
+def _hosted() -> bool:
+    return os.environ.get("CG_HOSTED", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _access_token() -> str:
+    code = os.environ.get("CG_ACCESS_CODE", "")
+    return hashlib.sha256(("codeguardian:" + code).encode()).hexdigest() if code else ""
+
+
+@app.middleware("http")
+async def require_access_code(request: Request, call_next):
+    token = _access_token()
+    if not token or request.url.path in ("/login", "/favicon.ico") or request.url.path.startswith("/static/fonts/"):
+        return await call_next(request)
+    if hmac.compare_digest(request.cookies.get("cg_access", ""), token):
+        return await call_next(request)
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": "Enter the access code first: reload the page."}, status_code=401)
+    return RedirectResponse("/login", status_code=303)
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CodeGuardian</title><style>
+body{{margin:0;min-height:100vh;display:grid;place-items:center;background:#0B0C0F;color:#EDEFF2;font:16px/1.5 -apple-system,system-ui,sans-serif}}
+form{{width:min(360px,90vw);padding:28px;border:1px solid #2B3038;border-radius:18px;background:#111318}}
+h1{{margin:0 0 6px;font-size:22px}} p{{margin:0 0 18px;color:#AAB0BB;font-size:14px}}
+input{{box-sizing:border-box;width:100%;padding:12px 14px;border-radius:10px;border:1px solid #2B3038;background:#0B0C0F;color:inherit;font-size:16px}}
+button{{margin-top:12px;width:100%;padding:12px;border:0;border-radius:10px;background:#FFD21F;color:#16181D;font-weight:700;font-size:16px;cursor:pointer}}
+.err{{color:#F08A8A;margin:10px 0 0}}</style></head><body>
+<form method="post" action="/login"><h1>CodeGuardian</h1><p>Enter the access code you were given.</p>
+<label for="code" style="position:absolute;left:-9999px">Access code</label>
+<input id="code" name="code" type="password" autocomplete="current-password" autofocus required>
+<button type="submit">Open the app</button>{error}</form></body></html>"""
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page() -> str:
+    return LOGIN_PAGE.format(error="")
+
+
+@app.post("/login")
+def login(request: Request, code: str = Form("")):
+    token = _access_token()
+    if token and hmac.compare_digest(hashlib.sha256(("codeguardian:" + code).encode()).hexdigest(), token):
+        response = RedirectResponse("/", status_code=303)
+        response.set_cookie("cg_access", token, httponly=True, samesite="lax",
+                            secure=request.url.scheme == "https", max_age=7 * 86400)
+        return response
+    return HTMLResponse(LOGIN_PAGE.format(error='<p class="err">That code is not right.</p>'), status_code=401)
+
 
 def _providers(cfg: Settings) -> list[dict]:
     return [
@@ -176,7 +237,7 @@ def config() -> dict:
             f = ROOT / ex["path"] / ex["issue_file"]
             item["issue"] = f.read_text().strip() if f.exists() else ""
         examples.append(item)
-    return {"providers": _providers(cfg), "has_model": any(p["ready"] for p in _providers(cfg)),
+    return {"providers": _providers(cfg), "has_model": any(p["ready"] for p in _providers(cfg)), "hosted": _hosted(),
             "defaults": {"max_attempts": cfg.max_attempts, "candidates": cfg.candidates,
                          "flaky_reruns": cfg.flaky_reruns, "probes": cfg.probes, "bisect": cfg.bisect,
                          "repro_tests": cfg.repro_tests, "mutation": cfg.mutation},
@@ -189,6 +250,16 @@ def start_run(req: StartRun) -> dict:
     if not src:
         raise HTTPException(400, "Enter a project folder or a GitHub URL.")
     is_url = src.startswith(("http://", "https://", "git@"))
+    if _hosted():
+        samples = {str(ROOT / ex["path"]) for ex in EXAMPLES}
+        if not (GITHUB_URL.match(src) or str(Path(src)) in samples):
+            raise HTTPException(400, "On this hosted version you can run the samples or a public GitHub repo "
+                                     "(https://github.com/owner/repo). To fix a folder on your computer, run CodeGuardian locally.")
+        limit = int(os.environ.get("CG_MAX_RUNS", "2"))
+        if sum(1 for r in RUNS.values() if r.busy) >= limit:
+            raise HTTPException(429, "The server is busy with other runs. Try again in a minute.")
+        for old in [k for k, r in RUNS.items() if not r.busy][:-20]:   # keep memory bounded
+            RUNS.pop(old, None)
     if not is_url:
         path = Path(src).expanduser()
         if not path.is_dir():

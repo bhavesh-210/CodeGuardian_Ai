@@ -104,7 +104,13 @@ function playBenchDemo() {
 
 /* ================= config: model status, samples ================= */
 async function loadConfig() {
-  CONFIG = await (await fetch("/api/config")).json();
+  const cfgRes = await fetch("/api/config");
+  if (cfgRes.status === 401) { location.href = "/login"; return; }
+  CONFIG = await cfgRes.json();
+  if (CONFIG.hosted) {   // hosted version: samples or public GitHub repos only
+    document.querySelector('label[for="source"]').textContent = "Public GitHub repo URL";
+    $("source").placeholder = "https://github.com/owner/repo";
+  }
   const d = CONFIG.defaults, s = store.get();
   const ready = CONFIG.providers.filter((p) => p.ready);
   $("optDemo").checked = s.demo ?? !CONFIG.has_model;
@@ -236,6 +242,7 @@ async function poll() {
   const current = run;
   try {
     const res = await fetch(`/api/runs/${current.id}?since=${current.next}`);
+    if (res.status === 401) { location.href = "/login"; return; }
     if (res.status === 404) { goHome(); showFormError("That run is gone (the app was restarted). Start a new one."); return; }
     const data = await res.json();
     if (run !== current) return;
