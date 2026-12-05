@@ -1,0 +1,17 @@
+# Render Blueprint: Render -> New -> Blueprint -> pick this repo. Free plan, built from the Dockerfile.
+# Render asks for the two secrets when the Blueprint is created; they are never stored in this repo.
+services:
+  - type: web
+    name: codeguardian
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /login
+    autoDeploy: true
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: CG_ACCESS_CODE
+        sync: false
+      - key: CG_MAX_RUNS      # free plan has 512 MB of memory: one run at a time
+        value: "1"

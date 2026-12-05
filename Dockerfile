@@ -1,4 +1,4 @@
-# CodeGuardian web app as a hosted service, e.g. a Hugging Face Space (Docker SDK).
+# CodeGuardian web app as a hosted service (Render, see render.yaml; or any Docker host).
 #   docker build -t codeguardian . && docker run -p 7860:7860 -e GEMINI_API_KEY=... -e CG_ACCESS_CODE=... codeguardian
 # Secrets (GEMINI_API_KEY, CG_ACCESS_CODE) come from the host's settings, never from this file.
 FROM python:3.12-slim
@@ -22,4 +22,5 @@ COPY --chown=user codeguardian ./codeguardian
 COPY --chown=user examples ./examples
 
 EXPOSE 7860
-CMD ["python", "-m", "codeguardian.web", "--host", "0.0.0.0", "--port", "7860", "--no-browser"]
+# hosts like Render pass the port in $PORT
+CMD ["sh", "-c", "exec python -m codeguardian.web --host 0.0.0.0 --port ${PORT:-7860} --no-browser"]

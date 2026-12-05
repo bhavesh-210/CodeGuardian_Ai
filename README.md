@@ -86,20 +86,18 @@ Use **Run tests only** in the dashboard to inspect test results and download the
 CodeGuardian installs `requirements.txt` and standard Python packages declared by `pyproject.toml` or `setup.py`.
 Use `--no-install` if the project's dependencies are already available in the current Python environment.
 
-## Hosting (Hugging Face Space)
+## Hosting (Render, free)
 
 The `Dockerfile` runs the web app as a hosted service. With `CG_HOSTED=1` (set in the image) visitors can only
 run the samples or public GitHub repos, at most `CG_MAX_RUNS` runs work at once, and every page needs the
 access code in `CG_ACCESS_CODE`, because the app runs code from the repos it is given.
 
-```bash
-.venv/bin/python -m pip install huggingface_hub
-.venv/bin/hf auth login                                   # token with write access
-.venv/bin/python deploy/huggingface/deploy.py <hf-username>  # creates/updates the Space <hf-username>/codeguardian
-```
+On [Render](https://render.com): **New → Blueprint**, pick this repository (`render.yaml` sets up a free Docker
+web service), and enter `GEMINI_API_KEY` and `CG_ACCESS_CODE` when asked. A full run of the shop sample peaks at
+about 220 MB, inside the free plan's 512 MB. The free service sleeps after 15 idle minutes; the next visit
+wakes it in about a minute.
 
-Then add the secrets `GEMINI_API_KEY` and `CG_ACCESS_CODE` in the Space's settings. The app is at
-`https://<hf-username>-codeguardian.hf.space`.
+`deploy/huggingface/` publishes the same image as a Hugging Face Docker Space (needs a PRO account).
 
 ## Features and where they live
 
