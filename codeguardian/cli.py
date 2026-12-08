@@ -55,14 +55,23 @@ def run_agent(source: str, llm, auto_approve: bool = False, install_deps: bool =
         if not interactive:
             payload = Command(resume={"decision": "reject", "note": ""})
             continue
-        ans = input("Approve this fix and open a PR? [y = approve / n = reject / r = retry with a note]: ").strip().lower()
+        ans = (_prompt("Approve this fix and open a PR? [y = approve / n = reject / r = retry with a note]: ") or "n").strip().lower()
         if ans.startswith("y"):
             payload = Command(resume={"decision": "approve"})
         elif ans.startswith("r"):
-            payload = Command(resume={"decision": "retry", "note": input("Note for the agent: ")})
+            payload = Command(resume={"decision": "retry", "note": _prompt("Note for the agent: ") or ""})
         else:
             payload = Command(resume={"decision": "reject"})
     return graph.get_state(config).values
+
+
+def _prompt(question: str) -> str | None:
+    """Ask on stdin. Returns None when there is no one to answer (stdin closed or piped empty)."""
+    try:
+        return input(question)
+    except EOFError:
+        print("\nNo input available (stdin is closed). Run in a terminal, or use --auto-approve for unattended runs.")
+        return None
 
 
 def print_bugs(bugs: list[dict]) -> None:
@@ -85,7 +94,10 @@ def _ask_bugs(bugs: list[dict], interactive: bool) -> dict:
     print_bugs(bugs)
     if not interactive:
         return {"decision": "stop"}
-    ans = input("Fix them? [a = all / numbers like 1,3 / n = stop here]: ").strip().lower()
+    raw = _prompt("Fix them? [a = all / numbers like 1,3 / n = stop here]: ")
+    if raw is None:
+        return {"decision": "stop"}
+    ans = raw.strip().lower()
     if ans in ("", "a", "all", "y", "yes"):
         return {"decision": "fix", "bugs": [b["id"] for b in bugs]}
     ids = [int(x) for x in ans.replace(" ", ",").split(",") if x.isdigit()]
